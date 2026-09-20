@@ -48,8 +48,8 @@ def show_ending_cutscene(screen, clock, font):
         "What can i say...",
         "Stand Proud, You are strong...",
         "You have done well to come this far.",
-        "Farewell, traveller..."
-        "Its Time for you to wake up now.",
+        "Farewell, traveller...",
+        "It's Time for you to wake up now.",
         "WAKE UP"
     ]
 
@@ -65,7 +65,6 @@ def show_ending_cutscene(screen, clock, font):
         if iono_img:
             screen.blit(iono_img, (iono_x - iono_img.get_width() // 2, y - iono_img.get_height() // 2))
 
-
         text_surf = dialog_font.render(dialog, True, (0, 0, 0))
         box_w = text_surf.get_width() + 40
         box_h = text_surf.get_height() + 20
@@ -78,12 +77,17 @@ def show_ending_cutscene(screen, clock, font):
         pygame.display.flip()
 
         start = pygame.time.get_ticks()
-        while pygame.time.get_ticks() - start < 5000:
+        advance = False
+        while pygame.time.get_ticks() - start < 5000 and not advance:
             for ev in pygame.event.get():
                 if ev.type == pygame.QUIT:
                     pygame.quit()
                     raise SystemExit
-                if ev.type == pygame.KEYDOWN and ev.key == pygame.K_e:
+                if ev.type == pygame.KEYDOWN and ev.key in (pygame.K_e, pygame.K_SPACE, pygame.K_RETURN):
+                    advance = True
+                    break
+                if ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
+                    advance = True
                     break
             clock.tick(60)
             screen.fill((255, 255, 255))

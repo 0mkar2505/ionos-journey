@@ -73,3 +73,53 @@ BRIGHTNESS = 1.0  # 0.0 (dark) .. 1.0 (normal)
 FLOOR_H = 64
 
 FONT_PATH = os.path.join(ASSETS_PATH, "Font", "font.ttf")
+
+# --- Centralized Sound Cache & SFX Manager ---
+_SOUND_CACHE = {}
+
+def get_sound(sound_name: str):
+    """Retrieve or load a pygame.mixer.Sound with in-memory caching to eliminate disk lag."""
+    if not pygame.mixer.get_init():
+        try:
+            pygame.mixer.init()
+        except Exception:
+            return None
+
+    if sound_name in _SOUND_CACHE:
+        return _SOUND_CACHE[sound_name]
+
+    candidates = [
+        os.path.join(ASSETS_PATH, "Music", sound_name),
+        os.path.join(ASSETS_PATH, sound_name),
+        resource_path(sound_name),
+        sound_name
+    ]
+
+    target_path = None
+    for cand in candidates:
+        if os.path.exists(cand):
+            target_path = cand
+            break
+
+    if not target_path:
+        return None
+
+    try:
+        snd = pygame.mixer.Sound(target_path)
+        _SOUND_CACHE[sound_name] = snd
+        return snd
+    except Exception:
+        return None
+
+def play_sfx(sound_name: str, volume_mult: float = 1.0):
+    """Play a sound effect using cached Sound object and current SFX_VOLUME setting."""
+    snd = get_sound(sound_name)
+    if snd:
+        try:
+            effective_vol = max(0.0, min(1.0, float(SFX_VOLUME) * float(volume_mult)))
+            snd.set_volume(effective_vol)
+            snd.play()
+            return True
+        except Exception:
+            pass
+    return False

@@ -44,6 +44,11 @@ class Player(pygame.sprite.Sprite):
         self._jump_cooldown_ms = int(JUMP_COOLDOWN_MS)
         self._last_jump_time = -9999
 
+        # Jump feel improvements (coyote time & jump buffer)
+        self._coyote_timer = 0.0
+        self._jump_buffer_timer = 0.0
+        self.particles = []
+
         # track when current animation started (ms)
         self._anim_started_at = pygame.time.get_ticks()
 
@@ -98,16 +103,17 @@ class Player(pygame.sprite.Sprite):
     def handle_input(self, keys):
         """
         Reads keyboard state (pygame.key.get_pressed() result) and updates velocities
-        and animation transitions.
+        and animation transitions. Supports WASD and Arrow Keys.
         """
         moving = False
         desired_vel_x = 0
 
-        if keys[pygame.K_a]:
+        # Horizontal movement: A/D or Left/Right arrows
+        if keys[pygame.K_a] or keys[pygame.K_LEFT]:
             desired_vel_x = -PLAYER_SPEED
             moving = True
             self.last_dir = -1
-        elif keys[pygame.K_d]:
+        elif keys[pygame.K_d] or keys[pygame.K_RIGHT]:
             desired_vel_x = PLAYER_SPEED
             moving = True
             self.last_dir = 1
@@ -116,18 +122,23 @@ class Player(pygame.sprite.Sprite):
 
         self.vel_x = float(desired_vel_x)
 
-        
-
-        # Jump (YIPPPE)
+        # Jump: Space, W, or Up Arrow with Coyote time and Jump Buffering
+        jump_requested = keys[pygame.K_SPACE] or keys[pygame.K_w] or keys[pygame.K_UP]
         now = pygame.time.get_ticks()
-        if keys[pygame.K_SPACE] and self.grounded:
-            if now - self._last_jump_time >= self._jump_cooldown_ms:
-                self.vel_y = -JUMP_FORCE
-                self.grounded = False
-                self._last_jump_time = now
-                self.change_animation("jump")
-                # Play jumping sound
-                self._play_jumping_sound()
+
+        if jump_requested:
+            self._jump_buffer_timer = 0.14  # buffer for 140ms
+
+        can_jump = (self.grounded or getattr(self, "_coyote_timer", 0.0) > 0) and (now - self._last_jump_time >= self._jump_cooldown_ms)
+        if self._jump_buffer_timer > 0 and can_jump:
+            self.vel_y = -JUMP_FORCE
+            self.grounded = False
+            self._coyote_timer = 0.0
+            self._jump_buffer_timer = 0.0
+            self._last_jump_time = now
+            self.change_animation("jump")
+            self._play_jumping_sound()
+            self._spawn_jump_dust()
 
         # Sword draw/sheath transitions:
         #   - moving -> stopped: draw (unsheath)
@@ -326,12 +337,21 @@ class Player(pygame.sprite.Sprite):
         self.frame_index = max(0, min(self.frame_index, len(frames) - 1))
         self.image = frames[self.frame_index]
 
-        if hasattr(self, "_coyote_timer"):
-            dt_sec = dt_ms / 1000.0
-            self._coyote_timer = max(0.0, self._coyote_timer - dt_sec)
-            if self._coyote_timer <= 0 and not self.grounded:  
-                pass  
+        dt_sec = dt_anim / 1000.0
+        if not self.grounded:
+            self._coyote_timer = max(0.0, getattr(self, "_coyote_timer", 0.0) - dt_sec)
+        else:
+            self._coyote_timer = 0.12
 
+        if getattr(self, "_jump_buffer_timer", 0.0) > 0:
+            self._jump_buffer_timer = max(0.0, self._jump_buffer_timer - dt_sec)
+
+        # Update dust particles
+        for p in self.particles:
+            p["x"] += p["vx"]
+            p["y"] += p["vy"]
+            p["life"] -= p["decay"] * dt_sec
+        self.particles = [p for p in self.particles if p["life"] > 0]
 
         self._prev_vel_y = self.vel_y
 
@@ -341,6 +361,20 @@ class Player(pygame.sprite.Sprite):
         if self.rect.right > SCREEN_WIDTH:
             self.rect.right = SCREEN_WIDTH
 
+    def _spawn_jump_dust(self):
+        import random
+        for _ in range(6):
+            self.particles.append({
+                "x": float(self.rect.centerx + random.uniform(-10, 10)),
+                "y": float(self.rect.bottom - 2),
+                "vx": random.uniform(-1.5, 1.5),
+                "vy": random.uniform(-1.0, -0.2),
+                "life": 1.0,
+                "decay": random.uniform(2.5, 4.0),
+                "radius": random.uniform(2.0, 3.5),
+                "color": (210, 200, 190)
+            })
+
     # -------------------------------------------------
     # DRAW
     # -------------------------------------------------
@@ -348,25 +382,24 @@ class Player(pygame.sprite.Sprite):
         if not (isinstance(offset, (tuple, list)) and len(offset) >= 2):
             offset = (0, 0)
         ox, oy = int(offset[0]), int(offset[1])
+
+        # Draw particles behind player
+        for p in self.particles:
+            alpha = int(255 * max(0.0, min(1.0, p["life"])))
+            px = int(p["x"] - ox)
+            py = int(p["y"] - oy)
+            rad = max(1, int(p["radius"] * p["life"]))
+            dust_surf = pygame.Surface((rad * 2 + 2, rad * 2 + 2), pygame.SRCALPHA)
+            pygame.draw.circle(dust_surf, (*p["color"], alpha), (rad + 1, rad + 1), rad)
+            surface.blit(dust_surf, (px - rad - 1, py - rad - 1))
+
         draw_pos = (self.rect.x - ox, self.rect.y - oy)
         surface.blit(self.image, draw_pos)
 
-
     def _play_jumping_sound(self):
         try:
-            if not pygame.mixer.get_init():
-                pygame.mixer.init()
-            path = os.path.join(ASSETS_PATH, "Music", "Jumping.mp3")
-            if os.path.exists(path):
-                sound = pygame.mixer.Sound(path)
-                try:
-                    from .SaveRoom import load_options
-                    opts = load_options()
-                    vol = float(opts.get("sfx_volume", 0.6))
-                except Exception:
-                    vol = 0.6
-                sound.set_volume(max(0.0, min(1.0, vol)))
-                sound.play()
+            from .settings import play_sfx
+            play_sfx("Jumping.mp3", 0.9)
         except Exception:
             pass
 

@@ -7,7 +7,7 @@ import random
 import time
 from datetime import datetime
 
-from .settings import ASSETS_PATH, SCREEN_WIDTH, SCREEN_HEIGHT, FLOOR_H
+from .settings import ASSETS_PATH, SCREEN_WIDTH, SCREEN_HEIGHT, FLOOR_H, play_sfx
 from .Combat import BOSS_ORDER, _list_image_files_in_dir, _resolve_asset_path, load_spritesheet_frames, _load_animation_states_from_dir, update_save_on_boss_defeat, CombatState, run_boss_combat_scene
 try:
     from . import backend_client
@@ -548,22 +548,7 @@ def update_boss_room(room, dt_ms, player, events, screen, font, clock, save_slot
 
     for event in events:
         if event.type == pygame.KEYDOWN and event.key == pygame.K_e:
-            try:
-                if not pygame.mixer.get_init():
-                    pygame.mixer.init()
-                sound_path = os.path.join(ASSETS_PATH, "Music", "E_click.mp3")
-                if os.path.exists(sound_path):
-                    s = pygame.mixer.Sound(sound_path)
-                    try:
-                        from .SaveRoom import load_options
-                        opts = load_options()
-                        vol = float(opts.get("sfx_volume", 0.6))
-                    except Exception:
-                        vol = 0.6
-                    s.set_volume(max(0.0, min(1.0, vol)))
-                    s.play()
-            except Exception:
-                pass
+            play_sfx("E_Click.mp3", 0.7)
             for ent in room_entities:
                 if isinstance(ent, BossInRoom) and ent.show_prompt:
                     room["_suspend_entities"] = True

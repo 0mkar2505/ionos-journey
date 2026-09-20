@@ -1,6 +1,16 @@
-import pygame, os, random, time, json
+import pygame, os, random, time, json, math
 from datetime import datetime
-from .settings import ASSETS_PATH, SCREEN_WIDTH, SCREEN_HEIGHT, FONT_PATH
+from typing import Optional, List, Tuple, Dict
+from .settings import ASSETS_PATH, SCREEN_WIDTH, SCREEN_HEIGHT, FONT_PATH, play_sfx
+from .battle_system import (
+    BattleActor, Move, DamageResult, calculate_attack,
+    create_player_moves, create_boss_moves,
+    create_battle_actor_for_player, create_battle_actor_for_boss,
+    ELEMENT_PHYSICAL, ELEMENT_ASTRAL, ELEMENT_WRATH, ELEMENT_SLOTH,
+    ELEMENT_GREED, ELEMENT_GLUTTONY, ELEMENT_LUST, ELEMENT_PRIDE, ELEMENT_ENVY,
+    TYPE_COLORS, STATUS_COLORS, STATUS_BURN, STATUS_SLEEP, STATUS_POISON, STATUS_CHARM, STATUS_STUN
+)
+
 try:
     from . import backend_client
 except Exception:
@@ -12,9 +22,7 @@ except Exception:
     show_boss_intro = None
 
 def show_fade_messages(screen, clock, messages, font_size=28, hold_ms=900):
-    """
-    Show each string in messages one at a time with fade-in, hold, fade-out.
-    """
+    """Show each string in messages one at a time with fade-in, hold, fade-out."""
     try:
         font = pygame.font.Font(FONT_PATH, font_size)
     except Exception:
@@ -51,7 +59,7 @@ def show_fade_messages(screen, clock, messages, font_size=28, hold_ms=900):
             pygame.display.flip()
             clock.tick(60)
 
-#Main boss order (Basically the only thing holding me up :sob:)
+# Main boss order
 BOSS_ORDER = ["Sloth", "Greed", "Gluttony", "Lust", "Wrath", "Pride", "Envy"]
 
 BOSS_MUSIC = {
@@ -64,7 +72,6 @@ BOSS_MUSIC = {
     "Envy": "Decay (Envy).mp3",
 }
 
-# Intro lines for when entering the boss room
 per_boss_intro_lines = {
     "Sloth": ["You step into a heavy, drowsy chamber.", "A slow breath echoes..."],
     "Greed": ["Gold glitters in the darkness.", "Greed's grin is all you see."],
@@ -75,40 +82,36 @@ per_boss_intro_lines = {
     "Envy": ["Shadows shift around you.", "Envy's eyes pierce your soul."],
 }
 
-# Mid-battle uhhhh dialog lines
 per_boss_combat_dialogs = {
     "Sloth": ["...So tired...", "Why rush?", "Sleep..."],
     "Greed": ["More gold!", "Everything has a price.", "Mine, all mine!"],
-    "Gluttony": ["*Idk some slime sounds ig*", "*splashing noises..*", "*burp*"],
-    "Lust": ["Come closer...", "Dont be scared Darling.", "You can't resist."],
+    "Gluttony": ["*Grotesque hunger gurgles*", "*toxic splashing noises..*", "*burp*"],
+    "Lust": ["Come closer...", "Don't be scared darling.", "You can't resist."],
     "Wrath": ["GRAHHHHHHHHHHHHHHHHH!", "RAHHHHHHHHHHHHHHHHHHHHH!", "DIEEEEEEEEE!"],
-    "Pride": ["My Attacks Dont work? Who Decided that.", "Bow before me.", "I am the Sin Of Prides."],
-    "Envy": ["The shadows....", "My Shadows will take away yours....", "I am you."],
+    "Pride": ["My attacks don't work? Who decided that.", "Bow before me.", "I am the Sin of Pride."],
+    "Envy": ["The shadows....", "My shadows will consume yours....", "I am you."],
 }
 
-# Defeat lines for bosses
 per_boss_defeat_lines = {
-    "Sloth": "He seems to have fallen in a trance...",
+    "Sloth": "He seems to have fallen into an eternal trance...",
     "Greed": "Greed's hoard scatters into the gloom.",
-    "Gluttony": "You hear a final, gurgling burp...",
-    "Lust": "Lust's form dissolves into mist.",
-    "Wrath": "Wrath's roar fades into silence.",
+    "Gluttony": "You hear a final, gurgling dissolution...",
+    "Lust": "Lust's form dissolves into harmless mist.",
+    "Wrath": "Wrath's roaring fury fades into silence.",
     "Pride": "Pride falls, humbled at last.",
     "Envy": "Envy's shadow dissipates into the dark.",
 }
 
-# Escape lines (Basically taunting the player :3)
 per_boss_escape_lines = {
-    "Sloth": "Sloth: Running away?zzzz...",
+    "Sloth": "Sloth: Running away? zzzzz...",
     "Greed": "Greed: You fled? Heh, the gold will wait.",
-    "Gluttony": "*taunting slime sounds*",
+    "Gluttony": "*mocking, gurgling burp*",
     "Lust": "Lust: Run while you can, darling...",
-    "Wrath": "You hear a bone-chilling roar...",
-    "Pride": "Pride: Hmph as expected from a Mongrel.",
-    "Envy": "Envy's gaze follows you as you flee...",
+    "Wrath": "You hear a bone-chilling roar shake the chamber...",
+    "Pride": "Pride: Hmph, as expected from a mongrel.",
+    "Envy": "Envy's cold gaze watches you flee into the dark...",
 }
 
-# Mappings rune's to bosses
 BOSS_TO_RUNE = {
     "Sloth":    {"id": "rune_sloth",    "name": "Sloth Rune",    "desc": "A sluggish rune that saps haste.", "image": "Runes/rune_sloth.png"},
     "Pride":    {"id": "rune_pride",    "name": "Pride Rune",    "desc": "A haughty rune that bolsters vanity.", "image": "Runes/rune_pride.png"},
@@ -119,7 +122,6 @@ BOSS_TO_RUNE = {
     "Greed":    {"id": "rune_greed",    "name": "Greed Rune",    "desc": "A golden rune that lures fortune and folly.", "image": "Runes/rune_greed.png"},
 }
 
-# legacy mapping boss_index -> rune object (for backward compatibility)
 BOSS_RUNES = {
     0: BOSS_TO_RUNE["Sloth"],
     1: BOSS_TO_RUNE["Greed"],
@@ -130,92 +132,62 @@ BOSS_RUNES = {
     6: BOSS_TO_RUNE["Envy"],
 }
 
-# Combat Into Lines
 per_boss_lines = {
-    "Sloth": ["A sluggish guardian...","You brace yourself."],
-    "Greed": ["Greed watches your every move.","..."],
-    "Gluttony": ["As u watch the harmless blob turns into a monstrous foe.","You prepare for battle..."],
-    "Lust": ["Lust eyes you with a hungry gaze.","You grip your weapon tighter."],
-    "Wrath": ["Wrath roars in fury!","You brace for impact."],
-    "Pride": ["Pride stands tall and unyielding.","You feel a chill down your spine."],
-    "Envy": ["You see the shadowy figure almost as if a fragment of the past...","You clench your fists."],
+    "Sloth": ["A sluggish guardian...", "You brace yourself."],
+    "Greed": ["Greed watches your every move.", "..."],
+    "Gluttony": ["As you watch, the harmless blob turns into a monstrous foe.", "You prepare for battle..."],
+    "Lust": ["Lust eyes you with a hungry gaze.", "You grip your weapon tighter."],
+    "Wrath": ["Wrath roars in fury!", "You brace for impact."],
+    "Pride": ["Pride stands tall and unyielding.", "You feel a chill down your spine."],
+    "Envy": ["You see the shadowy figure, almost as if a fragment of the past...", "You clench your fists."],
 }
 
-# ------------------------ Animation helper functions ------------------------
-
-# ------------------ asset path resolver (debug friendly) ------------------
 def _resolve_asset_path(path):
-    """Resolve path to file: accept absolute, existing path; else try joining with ASSETS_PATH.
-        Returns absolute path or None.
-    """
     if not path:
         return None
-    
     if os.path.isabs(path) and os.path.exists(path):
         return path
     if os.path.exists(path):
         return path
-
     candidate = os.path.join(ASSETS_PATH, path)
     if os.path.exists(candidate):
         return candidate
-
     candidate2 = os.path.join(ASSETS_PATH, "Character sprites", path)
     if os.path.exists(candidate2):
         return candidate2
-
     candidate3 = os.path.join(ASSETS_PATH, path, "sheet.png")
     if os.path.exists(candidate3):
         return candidate3
-
     return None
 
-# Hard carry function for Sprite Animation
 def load_spritesheet_frames(path, frame_width=None, frame_height=None, cols=None, rows=None, scale=1):
-    """
-    Load frames from a spritesheet.
-    - path: relative path (resolved with _resolve_asset_path)
-    - frame_width/frame_height: pixel size of each frame (if omitted, will try to infer)
-    - cols/rows: number of columns/rows in the sheet (optional)
-    - scale: integer or float scale factor for output frames
-    Returns list of pygame.Surface frames (possibly 1).
-    """
     real_path = _resolve_asset_path(path)
     if not real_path:
         return []
-
     try:
         sheet = pygame.image.load(real_path).convert_alpha()
-    except Exception as e:
+    except Exception:
         return []
-
     sw, sh = sheet.get_size()
-
     if not frame_width and not frame_height:
         frame_width = sh
         frame_height = sh
-
     if frame_width and not frame_height:
         frame_height = frame_width
     if frame_height and not frame_width:
         frame_width = frame_height
-
     if (cols or rows) and (not frame_width or not frame_height):
         if cols:
             frame_width = sw // cols
         if rows:
             frame_height = sh // rows
-
     if frame_width > sw:
         frame_width = sw
     if frame_height > sh:
         frame_height = sh
-
     cols = cols or (sw // frame_width)
     rows = rows or (sh // frame_height)
-
     fw, fh = frame_width, frame_height
-
     frames = []
     for r in range(rows):
         for c in range(cols):
@@ -227,13 +199,11 @@ def load_spritesheet_frames(path, frame_width=None, frame_height=None, cols=None
                 if scale != 1:
                     sub = pygame.transform.scale(sub, (int(fw * scale), int(fh * scale)))
                 frames.append(sub)
-
     if not frames:
         frame = sheet
         if scale != 1:
             frame = pygame.transform.scale(frame, (int(sw * scale), int(sh * scale)))
         frames = [frame]
-
     return frames
 
 def _list_image_files_in_dir(d):
@@ -244,16 +214,10 @@ def _list_image_files_in_dir(d):
     files.sort()
     return [os.path.join(d, f) for f in files]
 
-
 def _load_animation_states_from_dir(root_dir):
-    """Load animations structured as either:
-        root_dir/<state_name>/*.png  OR root_dir/*.png (-> state 'idle')
-        Returns dict: { state_name: (frames_list, frame_ms) }
-    """
     states = {}
     if not root_dir or not os.path.isdir(root_dir):
         return states
-
     subdirs = [os.path.join(root_dir, d) for d in os.listdir(root_dir) if os.path.isdir(os.path.join(root_dir, d))]
     if subdirs:
         for sd in subdirs:
@@ -283,89 +247,50 @@ def _load_animation_states_from_dir(root_dir):
     return states
 
 def update_save_on_boss_defeat(save_slot, boss_name, obtained_rune=None):
-    """
-    Safely append boss_name to bosses_defeated and add rune to saved runes list.
-    Returns True on success.
-    """
     try:
         from .SaveRoom import load_local_slot, save_local_slot
     except Exception:
         from SaveRoom import load_local_slot, save_local_slot
 
     saved = load_local_slot(save_slot) or {}
-
     boss_list = saved.get("bosses_defeated")
     if not isinstance(boss_list, list):
         boss_list = []
     if boss_name:
-        try:
-            boss_index = BOSS_ORDER.index(boss_name)
-            if boss_index not in boss_list:
-                boss_list.append(boss_index)
-        except ValueError:
-            pass
+        bname = boss_name.strip()
+        if bname not in boss_list:
+            boss_list.append(bname)
     saved["bosses_defeated"] = boss_list
 
-    runes = saved.get("runes")
-    if not isinstance(runes, list):
-        runes = []
-
     if obtained_rune:
+        runes = saved.get("runes")
+        if not isinstance(runes, list):
+            runes = []
         if not any(r.get("id") == obtained_rune.get("id") for r in runes):
             runes.append(obtained_rune)
+        saved["runes"] = runes
 
-    saved["runes"] = runes
-
-    if obtained_rune:
-        saved["last_obtained_rune"] = obtained_rune.get("id")
-
-    try:
-        save_local_slot(save_slot, saved)
-        return True
-    except Exception:
-        try:
-            import json, os
-            path = os.path.join(ASSETS_PATH, "saves", f"slot{save_slot}.json")
-            with open(path, "w", encoding="utf-8") as fh:
-                json.dump(saved, fh, indent=2)
-            return True
-        except Exception:
-            return False
-
-# ----------------- Boss combat imports / constants -----------------
-
-# Returns: 0 for tie, 1 if move_a beats move_b, 2 if move_b beats move_a (Basically Rock Paper Scissors. I cant think of a more intense combat rn so meh)
+    saved["last_saved"] = datetime.now().isoformat()
+    return save_local_slot(save_slot, saved)
 
 def rps_winner(move_a: str, move_b: str) -> int:
-    a = move_a.lower()
-    b = move_b.lower()
-    if a == b:
-        return 0
-    # Defend beats Attack
-    if a == "defend" and b == "attack":
-        return 1
-    if b == "defend" and a == "attack":
-        return 2
-    # Attack beats Distract
-    if a == "attack" and b == "distract":
-        return 1
-    if b == "attack" and a == "distract":
-        return 2
-    # Distract beats Defend
-    if a == "distract" and b == "defend":
-        return 1
-    if b == "distract" and a == "defend":
-        return 2
-    return 0
+    """Legacy helper preserved for backward compatibility."""
+    a = move_a.strip().lower()
+    b = move_b.strip().lower()
+    if a == b: return 0
+    wins = {("strike", "parry"), ("parry", "slash"), ("slash", "strike")}
+    return 1 if (a, b) in wins else -1
 
+
+# ============================================================================
+# Standalone Boss Combat Scene Entry Point
+# ============================================================================
 
 def run_boss_combat_scene(screen, clock, font, player, boss_ent, save_slot):
     """
-    Runs a clean, standalone boss combat scene on a blank screen.
-    Returns True if player wins, False otherwise.
+    Runs the Pokémon-style turn-based combat scene.
+    Returns (player_won, return_to_save).
     """
-
-    # Show boss intro
     boss_name = getattr(boss_ent, "name", "")
     lines = per_boss_lines.get(boss_name, [f"You face {boss_name}."])
     if show_boss_intro:
@@ -382,103 +307,68 @@ def run_boss_combat_scene(screen, clock, font, player, boss_ent, save_slot):
             pygame.mixer.music.load(music_path)
             pygame.mixer.music.play(loops=-1)
 
-
-    # -------- Load [Combat].png files for combat sprites --------
+    # Load character combat illustrations
     def load_combat_sprite(name):
-        """
-        Loads the [Combat].png single frame for the given character.
-        """
-        if name == "Iono":
-            folder = f"{name} [C]"
-        else:
-            folder = f"{name}[C]"
+        folder = f"{name} [C]" if name == "Iono" else f"{name}[C]"
         path = f"Character sprites/{folder}/{name}[Combat].png"
         resolved = _resolve_asset_path(path)
         if resolved and os.path.exists(resolved):
             return pygame.image.load(resolved).convert_alpha()
-
         surf = pygame.Surface((64, 64), pygame.SRCALPHA)
         pygame.draw.rect(surf, (180, 40, 40), surf.get_rect())
-        try:
-            f = pygame.font.Font(None, 18)
-        except Exception:
-            f = pygame.font.SysFont(None, 18)
-        label = f.render(name, True, (255, 255, 255))
-        surf.blit(label, (4, 4))
         return surf
 
     player_img_src = load_combat_sprite("Iono")
-    boss_img_src = load_combat_sprite(boss_ent.name)
+    boss_img_src = load_combat_sprite(boss_name)
 
-    # -------- Clear screen and event queue --------
     screen.fill((0, 0, 0))
     pygame.display.flip()
     pygame.event.clear()
 
-
-    sw, sh = screen.get_size()
-
-    target_player_h = max(48, int(sh * 0.40))
-    if player.name.lower() == "iono":
-        target_player_h = max(48, int(sh * 0.45))
+    sh = screen.get_height()
+    target_player_h = max(48, int(sh * 0.44))
     pw, ph = player_img_src.get_size()
-    player_scale = target_player_h / float(ph)
-    player_w = max(1, int(round(pw * player_scale)))
-    player_h = max(1, int(round(ph * player_scale)))
-    player_img = pygame.transform.scale(player_img_src, (player_w, player_h))
+    p_scale = target_player_h / float(ph)
+    player_img = pygame.transform.scale(player_img_src, (max(1, int(pw * p_scale)), max(1, int(ph * p_scale))))
 
     from .BossRoom import BOSS_METADATA
-    meta = BOSS_METADATA.get(boss_ent.name, {})
+    meta = BOSS_METADATA.get(boss_name, {})
     meta_scale = float(meta.get("scale", 1.0))
     target_boss_h = int(sh * 0.28 * max(0.6, min(meta_scale, 3.0)))
     bw, bh = boss_img_src.get_size()
-    boss_scale = target_boss_h / float(bh)
-    boss_w = max(1, int(round(bw * boss_scale)))
-    boss_h = max(1, int(round(bh * boss_scale)))
-    boss_img = pygame.transform.scale(boss_img_src, (boss_w, boss_h))
+    b_scale = target_boss_h / float(bh)
+    boss_img = pygame.transform.scale(boss_img_src, (max(1, int(bw * b_scale)), max(1, int(bh * b_scale))))
 
-    # -------- Build in-memory Actor wrappers (they won't touch room objects) --------
-    class Actor:
-        def __init__(self, name, img, hp, max_hp):
-            self.name = name
-            self.image = img
-            self.rect = img.get_rect()
-            self.hp = int(hp)
-            self.max_hp = int(max_hp)
-            self.runes = []    
-            self.skills = []
-        def take_damage(self, amt):
-            self.hp = max(0, self.hp - int(amt))
+    # Instantiate RPG Battle Actors with customized moves from Save
+    try:
+        from .SaveRoom import load_local_slot
+        saved_state = load_local_slot(save_slot) or {}
+    except Exception:
+        saved_state = {}
 
-    if player_img is None:
-        player_img = pygame.Surface((64, 64), pygame.SRCALPHA)
-        pygame.draw.rect(player_img, (200, 200, 200), player_img.get_rect(), 2)
+    iono_actor = create_battle_actor_for_player("Iono", getattr(player, "hp", 100), getattr(player, "max_hp", 100), saved_state=saved_state)
+    iono_actor.image = player_img
+    iono_actor.rect = player_img.get_rect()
+    iono_actor.runes = list(getattr(player, "runes", []) or [])
+    iono_actor.skills = list(getattr(player, "skills", []) or [])
 
-    iono = Actor("Iono", player_img, getattr(player, "hp", 100), getattr(player, "max_hp", 100))
-    iono.runes = list(getattr(player, "runes", []) or [])
-    iono.skills = list(getattr(player, "skills", []) or [])
+    boss_actor = create_battle_actor_for_boss(boss_name, getattr(boss_ent, "hp", 100), getattr(boss_ent, "max_hp", 100))
+    boss_actor.image = boss_img
+    boss_actor.rect = boss_img.get_rect()
 
-    boss = Actor(boss_ent.name, boss_img, getattr(boss_ent, "hp", 100), getattr(boss_ent, "max_hp", 100))
-
-    # -------- Setup combat state and fonts (use FONT_PATH if available) --------
     try:
         from .settings import FONT_PATH
-        menu_font = pygame.font.Font(FONT_PATH, 20)
-        small_font = pygame.font.Font(FONT_PATH, 16)
         dialog_font = pygame.font.Font(FONT_PATH, 20)
     except Exception:
-        menu_font = pygame.font.SysFont(None, 20)
-        small_font = pygame.font.SysFont(None, 16)
         dialog_font = pygame.font.SysFont(None, 20)
 
-
-    combat = CombatState(iono, boss, screen, dialog_font, clock)
-    combat.phase = "iono_menu"
+    combat = CombatState(iono_actor, boss_actor, screen, dialog_font, clock)
     combat._real_player = player
     combat._save_slot = save_slot
 
+    # Check equipped rune
     equipped = None
-    for r in iono.runes:
+    for r in iono_actor.runes:
         if r.get("equipped"):
             equipped = r
             break
@@ -496,7 +386,7 @@ def run_boss_combat_scene(screen, clock, font, player, boss_ent, save_slot):
             "icon": icon,
             "owner": "player",
             "started_at": pygame.time.get_ticks(),
-            "duration": -1,  
+            "duration": -1,
         }
 
     while combat.phase != "ended":
@@ -507,6 +397,7 @@ def run_boss_combat_scene(screen, clock, font, player, boss_ent, save_slot):
             combat.handle_event(ev)
         combat.draw()
 
+    # Save consumed runes if any
     try:
         if getattr(combat, "_consumed_runes", None):
             from .SaveRoom import load_local_slot, save_local_slot
@@ -520,548 +411,47 @@ def run_boss_combat_scene(screen, clock, font, player, boss_ent, save_slot):
 
     pygame.mixer.music.stop()
 
-    player_won = (boss.hp <= 0 and iono.hp > 0)
+    player_won = (boss_actor.hp <= 0 and iono_actor.hp > 0)
     return_to_save = combat.return_to_save
-
 
     try:
         if player is not None:
-            player.hp = getattr(iono, "hp", getattr(player, "hp", player.hp))
-            player.max_hp = getattr(iono, "max_hp", getattr(player, "max_hp", player.max_hp))
+            player.hp = getattr(iono_actor, "hp", getattr(player, "hp", player.hp))
+            player.max_hp = getattr(iono_actor, "max_hp", getattr(player, "max_hp", player.max_hp))
     except Exception:
         pass
 
     try:
         if boss_ent is not None:
-            boss_ent.hp = getattr(boss, "hp", getattr(boss_ent, "hp", boss_ent.hp))
+            boss_ent.hp = getattr(boss_actor, "hp", getattr(boss_ent, "hp", boss_ent.hp))
             if hasattr(boss_ent, "max_hp"):
-                boss_ent.max_hp = getattr(boss, "max_hp", getattr(boss_ent, "max_hp", boss_ent.max_hp))
+                boss_ent.max_hp = getattr(boss_actor, "max_hp", getattr(boss_ent, "max_hp", boss_ent.max_hp))
     except Exception:
         pass
 
-    player_won = (boss.hp <= 0 and iono.hp > 0)
-
     if player_won:
         try:
-            if boss.name == "Envy":
-                rune_dict = None  
-            else:
-                rune_dict = BOSS_TO_RUNE.get(boss.name)
-            update_save_on_boss_defeat(save_slot, boss.name, obtained_rune=rune_dict)
+            rune_dict = None if boss_actor.name == "Envy" else BOSS_TO_RUNE.get(boss_actor.name)
+            update_save_on_boss_defeat(save_slot, boss_actor.name, obtained_rune=rune_dict)
         except Exception:
             pass
 
-        defeat_line = per_boss_defeat_lines.get(boss.name, f"{boss.name} has been defeated.")
-
+        defeat_line = per_boss_defeat_lines.get(boss_actor.name, f"{boss_actor.name} has been defeated.")
         try:
             if combat is not None:
-                combat._set_result_text(defeat_line)
-                combat._awaiting_advance = True
-                combat._last_result_text = defeat_line
-
+                combat.set_dialogue(defeat_line, await_advance=True)
                 while getattr(combat, "_awaiting_advance", False):
                     dt = clock.tick(60)
                     for ev in pygame.event.get():
                         if ev.type == pygame.QUIT:
                             pygame.quit(); raise SystemExit
                         combat.handle_event(ev)
-                    try:
-                        combat.draw()
-                    except Exception:
-                        combat.draw_once_nonflipping()
-                        pygame.display.flip()
-                        combat.clock.tick(60)
+                    combat.draw()
 
-                try:
-                    try:
-                        if not pygame.mixer.get_init():
-                            pygame.mixer.init()
-                        sound_path = os.path.join(ASSETS_PATH, "Music", "BossDefeat.mp3")
-                        if os.path.exists(sound_path):
-                            s = pygame.mixer.Sound(sound_path)
-                            try:
-                                from .SaveRoom import load_options
-                                opts = load_options()
-                                vol = float(opts.get("sfx_volume", 0.6))
-                            except Exception:
-                                vol = 0.6
-                            s.set_volume(max(0.0, min(1.0, vol)))
-                            s.play()
-                    except Exception:
-                        pass
-                    combat.fade_out_boss()
-                except Exception:
-                    pass
-
-            try:
-                show_fade_messages(screen, clock, [f"{boss.name} has been defeated."])
-                show_fade_messages(screen, clock, ["You feel a shift in your surroundings."])
-            except Exception:
-                pygame.time.delay(900)
-        except Exception:
-            try:
-                show_fade_messages(screen, clock, [defeat_line])
-                show_fade_messages(screen, clock, ["You feel a shift in your surroundings."])
-            except Exception:
-                pygame.time.delay(900)
-
-        try:
-            player.hp = min(player.max_hp, player.hp + 20)
-        except Exception:
-            pass
-
-        return True, True
-
-    else:
-        try:
-            show_fade_messages(screen, clock, ["Iono has fallen..."])
-            try:
-                if not pygame.mixer.get_init():
-                    pygame.mixer.init()
-                sound_path = os.path.join(ASSETS_PATH, "Music", "IonoDefeat.mp3")
-                if os.path.exists(sound_path):
-                    s = pygame.mixer.Sound(sound_path)
-                    try:
-                        from .SaveRoom import load_options
-                        opts = load_options()
-                        vol = float(opts.get("sfx_volume", 0.6))
-                    except Exception:
-                        vol = 0.6
-                    s.set_volume(max(0.0, min(1.0, vol)))
-                    s.play()
-            except Exception:
-                pass
-        except Exception:
-            pygame.time.delay(900)
-
-        choice = None
-
-        button_w, button_h = 120, 40
-        center_x = screen.get_width() // 2
-        retry_rect = pygame.Rect(center_x - button_w // 2, screen.get_height()//2 + 10, button_w, button_h)
-
-        while choice is None:
-            dt = clock.tick(60)
-            for ev in pygame.event.get():
-                if ev.type == pygame.QUIT:
-                    pygame.quit(); raise SystemExit
-                if ev.type == pygame.KEYDOWN:
-                    if ev.key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_r):
-                        choice = "retry"
-                if ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
-                    mx, my = ev.pos
-                    if retry_rect.collidepoint(mx, my):
-                        choice = "retry"
-
-            overlay = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
-            overlay.fill((0, 0, 0, 160))
-            screen.blit(overlay, (0, 0))
-            try:
-                title_font = pygame.font.Font(FONT_PATH, 28)
-            except Exception:
-                title_font = pygame.font.SysFont(None, 28)
-            t = title_font.render("Iono has fallen...", True, (255,255,255))
-            screen.blit(t, (screen.get_width()//2 - t.get_width()//2, screen.get_height()//2 - 80))
-
-            try:
-                button_font = pygame.font.Font(FONT_PATH, 20)
-            except Exception:
-                button_font = pygame.font.SysFont(None, 20)
-            retry_text = button_font.render("Retry", True, (255,255,255))
-
-            pygame.draw.rect(screen, (40,120,40), retry_rect, border_radius=6)
-            screen.blit(retry_text, retry_text.get_rect(center=retry_rect.center))
-
-            pygame.display.flip()
-        # return to save room (player will respawn/heal there)
-        return False, True
-
-
-class CombatState:
-    """
-    CombatState (replacement)
-
-    - Boss size mapping per request (Sloth==Iono, Pride=1.5x, Wrath=2x, Envy==Iono,
-      Gluttony=2x, Lust==Iono, Greed=0.8x).
-    - Sprites scaled by screen height * base fraction * boss_multiplier.
-    - Anchors computed from scaled sizes so sprites always fully visible.
-    - HP bars drawn BELOW sprites (red fill, white outline).
-    - Vertical menu centered and moved up by ~8px relative to previous.
-    """
-
-    # Boss scale multipliers (Basically to set boss sizes cos i am incompetent with making sprites)
-    BOSS_SCALE_MAP = {
-        "Sloth": 1.0,
-        "Pride": 1.5,
-        "Wrath": 2.0,
-        "Envy": 1.0,
-        "Gluttony": 2.0,
-        "Lust": 1.0,
-        "Greed": 0.8,
-    }
-
-    # Boss position offsets (Again another case of bad sprite design causing me to move them in code)
-    BOSS_POS_OFFSETS = {
-        "Sloth": (-150, 240),
-        "Pride": (-120, 130),
-        "Wrath": (0, 50),
-        "Envy": (-150, 240),
-        "Gluttony": (-50, 80),
-        "Lust": (-150, 240),
-        "Greed": (-190, 280),
-    }
-
-    def __init__(self, player, boss, screen, font, clock):
-        import os
-        from .settings import FONT_PATH
-
-        self.player = player
-        self.boss = boss
-        self.screen = screen
-        self.clock = clock
-
-        try:
-            self.font_small = pygame.font.Font(FONT_PATH, 16)
-            self.font_med = pygame.font.Font(FONT_PATH, 22)
-            self.font_large = pygame.font.Font(FONT_PATH, 28)
-        except Exception:
-            self.font_small = pygame.font.SysFont(None, 16)
-            self.font_med = pygame.font.SysFont(None, 22)
-            self.font_large = pygame.font.SysFont(None, 28)
-
-        # --- HP bar visual themes per Sin (RBG Boss HP Bar w feature ngl)---
-        self.hp_themes = {
-            "wrath": {
-                "fill": (220, 40, 40),
-                "bg":   (40, 20, 20),
-                "border": (255, 255, 255),
-                "glow": (255, 80, 50, 80),
-            },
-            "sloth": {
-                "fill": (90, 140, 220),
-                "bg":   (20, 30, 40),
-                "border": (220, 230, 255),
-                "glow": (80, 140, 255, 48),
-            },
-            "greed": {
-                "fill": (220, 190, 40),
-                "bg":   (40, 36, 18),
-                "border": (255, 245, 170),
-                "glow": (255, 220, 80, 64),
-            },
-            "gluttony": {
-                "fill": (180, 80, 200),
-                "bg":   (36, 20, 36),
-                "border": (240, 190, 240),
-                "glow": (200, 100, 220, 64),
-            },
-            "lust": {
-                "fill": (230, 110, 180),
-                "bg":   (32, 16, 24),
-                "border": (255, 200, 230),
-                "glow": (255, 120, 200, 56),
-            },
-            "pride": {
-                "fill": (240, 220, 140),
-                "bg":   (40, 36, 24),
-                "border": (255, 255, 230),
-                "glow": (255, 240, 160, 48),
-            },
-            "default": {
-                "fill": (190, 40, 40),
-                "bg":   (40, 40, 40),
-                "border": (255, 255, 255),
-                "glow": (200, 60, 60, 64),
-            }
-        }
-
-
-        self._hp_pulse_tick = 0
-        self._hp_pulse_dir = 1
-
-        self._e_alpha = 255
-        self._e_alpha_dir = -1
-
-        # --- Load background image for combat ---
-        bg_path = _resolve_asset_path("Backgrounds/combat_bg.png")
-        if bg_path:
-            self.bg_image = pygame.image.load(bg_path).convert()
-            self.bg_image = pygame.transform.scale(self.bg_image, self.screen.get_size())
-        else:
-            self.bg_image = None
-
-        # states & menus
-        self.phase = "iono_menu"
-        self.menu_index = 0
-        self.result_text = ""
-        self.return_to_save = False
-        self.active_rune = None
-
-        # consumed runes tracking
-        self._consumed_runes = []   
-        self._runes_used_this_battle = set()  
-        self._real_player = None
-        self._save_slot = None
-        self._pending_escape = False
-        self._boss_used_rune = False
-        self._player_used_rune = False  
-
-        self._awaiting_advance = False
-        self._last_result_text = ""
-
-
-        try:
-            _f_e = pygame.font.Font(FONT_PATH, 16)
-        except Exception:
-            _f_e = pygame.font.SysFont(None, 16)
-        _e_surf = _f_e.render("E", True, (255,255,255))
-        self._e_prompt = pygame.Surface((_e_surf.get_width()+12, _e_surf.get_height()+10), pygame.SRCALPHA)
-        pygame.draw.rect(self._e_prompt, (60,60,60,220), self._e_prompt.get_rect(), border_radius=6)
-        pygame.draw.rect(self._e_prompt, (220,220,220), self._e_prompt.get_rect(), 1, border_radius=6)
-        self._e_prompt.blit(_e_surf, (6,5))
-
-        self._boss_alpha = 255
-
-        self.result_display_ms = 1200  
-        self._result_shown_until = 0   
-
-        self._last_boss_dialog_time = pygame.time.get_ticks()
-
-        self.iono_menu = ["FIGHT", "RUNES", "ESCAPE"]
-        self.fight_menu = ["Attack", "Defend", "Distract"]
-
-        self.iono_menu = ["FIGHT", "RUNES", "ESCAPE"]
-        self.fight_menu = ["Attack", "Defend", "Distract"]
-
-        w, h = self.screen.get_size()
-
-        menu_w, menu_h, menu_gap = 240, 48, 62
-        start_x = max(48, int(w * 0.08)) 
-        total_h = len(self.iono_menu) * menu_gap - (menu_gap - menu_h)
-        start_y = max(64, (h // 2) - (total_h // 2))
-
-        self.menu_items = list(self.iono_menu)
-        self.menu_rects = [
-            pygame.Rect(start_x, start_y + i * menu_gap, menu_w, menu_h)
-            for i in range(len(self.menu_items))
-        ]
-        self.menu_index = 0
-
-        self.active_buff = None
-        self.buff_turns = 0
-
-        base_player_frac = 0.45   
-        base_boss_frac = 0.30     
-
-        boss_name = getattr(self.boss, "name", None) or ""
-        boss_mult = float(self.BOSS_SCALE_MAP.get(boss_name, 1.0))
-
-        target_player_h = max(48, int(h * base_player_frac))
-        target_boss_h = max(48, int(h * base_boss_frac * boss_mult))
-
-        def scale_to_h(img, tgt_h):
-            if img is None:
-                return None
-            iw, ih = img.get_size()
-            if ih == 0:
-                return img
-            scale = tgt_h / float(ih)
-            nw = max(1, int(round(iw * scale)))
-            nh = max(1, int(round(ih * scale)))
-            try:
-                return pygame.transform.scale(img, (nw, nh))
-            except Exception:
-                return pygame.transform.scale(img, (nw, nh))
-
-        self.player_image = scale_to_h(getattr(self.player, "image", None), target_player_h)
-        self.boss_image = scale_to_h(getattr(self.boss, "image", None), target_boss_h)
-
-        left_margin = 48
-        bottom_margin = 48
-        p_h = self.player_image.get_height() if self.player_image else 96
-        self.player_anchor = (left_margin, h - p_h - bottom_margin)
-
-        right_margin = 48
-        b_w = self.boss_image.get_width() if self.boss_image else 96
-        self.boss_anchor = (w - b_w - right_margin, 64)
-
-        boss_key = str(getattr(self.boss, "name", "") or "").strip()
-        offset = (0, 0)
-        if boss_key:
-            offset = self.BOSS_POS_OFFSETS.get(boss_key,
-                      self.BOSS_POS_OFFSETS.get(boss_key.lower(),
-                      self.BOSS_POS_OFFSETS.get(boss_key.capitalize(), (0, 0))))
-        self.boss_anchor = (self.boss_anchor[0] + offset[0], self.boss_anchor[1] + offset[1])
-
-        # --- Layout constants ---
-        MENU_W = 240
-        MENU_H = 56
-        MENU_GAP = 14
-        CENTER_COLUMN_SEP = 40
-        DIALOG_W = 560
-        DIALOG_H = 160
-        BOTTOM_OFFSET = 24
-
-        total_menu_height = len(self.iono_menu) * MENU_H + (len(self.iono_menu) - 1) * MENU_GAP
-        menu_x = (w // 2) - 300
-        menu_y = (h - BOTTOM_OFFSET) - total_menu_height
-        if menu_y < 8:
-            menu_y = 8  
-
-        dialog_x = menu_x + MENU_W + CENTER_COLUMN_SEP
-        dialog_y = menu_y + (total_menu_height - DIALOG_H) // 2
-
-        self.menu_items = list(self.iono_menu)
-        self.menu_rects = [
-            pygame.Rect(menu_x, menu_y + i * (MENU_H + MENU_GAP), MENU_W, MENU_H)
-            for i in range(len(self.menu_items))
-        ]
-        self.result_box = pygame.Rect(dialog_x, dialog_y, DIALOG_W, DIALOG_H)
-
-        # --- HP bar offsets (Kind of a controller to move around hp Bars in dialog) ---
-        self.hp_bar_offset_y = -30       
-        self.boss_hp_bar_offset_y = 40  
-
-    # ---------------------------
-    # Flavor text helper
-    # ---------------------------
-
-    def apply_rune_effect(self, rune, owner="player"):
-        """
-        Apply a rune's effect. Runes are permanent inventory items but single-use per battle.
-        The effect only lasts within this fight.
-        """
-        rid = rune.get("id", "").lower()
-        name = rune.get("name", rid.replace("_", " ").title())
-        if owner == "boss":
-            msg = f"{self.boss.name} has activated {name}"
-        else:
-            msg = f"Rune activated: {name}"
-
-        if rid in getattr(self, "_runes_used_this_battle", set()):
-            msg = f"You already used {name} this battle!"
-            self._set_result_text(msg)
-            self._awaiting_advance = True
-            self._last_result_text = msg
-            return
-
-        user = self.player
-        target = self.boss
-        if owner == "boss":
-            user, target = self.boss, self.player
-
-        user._temp_effects = getattr(user, "_temp_effects", {})
-        target._temp_effects = getattr(target, "_temp_effects", {})
-
-        # --- RUNE EFFECTS (The Fun Part) ---
-
-        # WRATH: deal 25 true dmg to enemy, 5 self dmg
-        if "wrath" in rid:
-            target.hp = max(0, target.hp - 25)
-            user.hp = max(0, user.hp - 5)
-            msg += "\nThe rune burns with fury! You take 5 damage but deal 25 true damage!"
-
-        # PRIDE: double user dmg for 1 turn
-        elif "pride" in rid:
-            user.active_buff = "damage"
-            user.buff_turns = 1
-            msg += "\nYour pride surges — your next attack will be twice as strong!"
-
-        # GLUTTONY: heal 50% of remaining HP
-        elif "gluttony" in rid:
-            heal_amount = int(user.hp * 0.5)
-            user.hp = min(user.max_hp, user.hp + heal_amount)
-            msg += f"\nGluttony's feast: heal {heal_amount} HP (50% of remaining HP)!"
-
-        # SLOTH: skip your next turn but heal 35 HP
-        elif "sloth" in rid:
-            user.hp = min(user.max_hp, user.hp + 35)
-            user._temp_effects["skip_next_turn"] = True
-            msg += "\nYou rest for a moment, regaining 35 HP..."
-
-        # LUST: heal 10 HP and reduce opponent damage by 5 for 2 turns
-        elif "lust" in rid:
-            user.hp = min(user.max_hp, user.hp + 10)
-            target._temp_effects["dmg_reduction"] = 5
-            target._temp_effects["dmg_reduction_turns"] = 2
-            msg += "\nYour charm weakens your foe! You regain 10 HP and they deal 5 less damage for 2 turns."
-
-        # GREED: heal 20 HP, but reduce damage by 5 for 1 turn
-        elif "greed" in rid:
-            user.hp = min(user.max_hp, user.hp + 20)
-            user._temp_effects["dmg_reduction"] = 5
-            msg += "\nGreed's blessing: heal 20 HP, but your damage is reduced by 5 for this turn!"
-
-        elif "envy" in rid:
-            if owner == "boss":
-                if self.player.hp > 50:
-                    self.boss.hp = self.player.hp
-                    msg += "\nThe shadows grant Envy power."
-                else:
-                    msg += "\nThe shadows have abandoned Envy."
-            else:
-                msg += "\nNothing happens... perhaps this rune is inert."
-        else:
-            msg += "\nNothing happens... perhaps this rune is inert."
-
-
-        self._set_result_text(msg)
-        self._awaiting_advance = True
-        self._last_result_text = msg
-
-        try:
-            if not pygame.mixer.get_init():
-                pygame.mixer.init()
-        except Exception:
-            pass
-        try:
-            from .settings import ASSETS_PATH
-            sound_path = os.path.join(ASSETS_PATH, "Music", "RuneActivation.mp3")
-            if os.path.exists(sound_path):
-                s = pygame.mixer.Sound(sound_path)
-                try:
-                    from .SaveRoom import load_options
-                    opts = load_options()
-                    vol = float(opts.get("sfx_volume", 0.6))
-                except Exception:
-                    vol = 0.6
-                s.set_volume(max(0.0, min(1.0, vol)))
-                s.play()
-        except Exception:
-            pass
-
-        used = getattr(self, "_runes_used_this_battle", set())
-        used.add(rid)
-        self._runes_used_this_battle = used
-
-    def _flavor_for_result(self, a_move, b_move, winner, a_name="Iono", b_name=None):
-        b_name = b_name or "the foe"
-        a = a_move.lower(); b = b_move.lower()
-        if winner == 0:
-            # tie
-            if a == "attack":
-                return "Both charge at each other but are flung backwards."
-            if a == "defend":
-                return "Both clench their bodies, awaiting the other's move."
-            if a == "distract":
-                return "A clever feint from both sides — each reads the other's tells and retreats."
-            return "They clash, neither gaining the upper hand."
-        elif winner == 1:
-            return f"{a_name} gains the upper hand — a clever move topples {b_name}."
-        else:
-            return f"{b_name} seizes the advantage and strikes true."
-
-    # ---------------------------
-    # Event handling
-    # ---------------------------
-
-    def handle_event(self, event):
-        if getattr(self, "_awaiting_advance", False):
-            if event.type == pygame.KEYDOWN and event.key in (pygame.K_e, pygame.K_RETURN, pygame.K_SPACE):
                 try:
                     if not pygame.mixer.get_init():
                         pygame.mixer.init()
-                    sound_path = os.path.join(ASSETS_PATH, "Music", "E_click.mp3")
+                    sound_path = os.path.join(ASSETS_PATH, "Music", "BossDefeat.mp3")
                     if os.path.exists(sound_path):
                         s = pygame.mixer.Sound(sound_path)
                         try:
@@ -1074,484 +464,982 @@ class CombatState:
                         s.play()
                 except Exception:
                     pass
-                self._awaiting_advance = False
-                self.result_text = ""
-                self._last_result_text = ""
-                self.phase = "iono_menu"
-                self.menu_items = list(self.iono_menu)
-                self.menu_index = 0
-                if self._pending_escape:
-                    self.fade_and_escape()
-                    self._pending_escape = False
-            return
-        if self.phase in ("iono_menu", "fight_menu", "skill_menu", "rune_menu"):
-            if event.type == pygame.KEYDOWN:
-                if event.key in (pygame.K_UP, pygame.K_w):
-                    if self.menu_rects:
-                        self.menu_index = (self.menu_index - 1) % len(self.menu_rects)
-                elif event.key in (pygame.K_DOWN, pygame.K_s):
-                    if self.menu_rects:
-                        self.menu_index = (self.menu_index + 1) % len(self.menu_rects)
-                elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
-                    choice = self.menu_items[self.menu_index]
-                    self.select_option(choice)
-            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                mx, my = event.pos
-                for i, r in enumerate(self.menu_rects):
-                    if r.collidepoint(mx, my):
-                        self.menu_index = i
-                        self.select_option(self.menu_items[i])
-                        break
+                combat.fade_out_boss()
+        except Exception:
+            pass
+
+        try:
+            show_fade_messages(screen, clock, [f"{boss_actor.name} has been defeated.", "You feel a shift in your surroundings."])
+        except Exception:
+            pygame.time.delay(900)
+
+        try:
+            player.hp = min(player.max_hp, player.hp + 20)
+        except Exception:
+            pass
+        return True, True
+
+    elif not return_to_save: # Player fainted
+        try:
+            show_fade_messages(screen, clock, ["Iono has fallen..."])
+            if not pygame.mixer.get_init():
+                pygame.mixer.init()
+            sound_path = os.path.join(ASSETS_PATH, "Music", "IonoDefeat.mp3")
+            if os.path.exists(sound_path):
+                s = pygame.mixer.Sound(sound_path)
+                try:
+                    from .SaveRoom import load_options
+                    opts = load_options()
+                    vol = float(opts.get("sfx_volume", 0.6))
+                except Exception:
+                    vol = 0.6
+                s.set_volume(max(0.0, min(1.0, vol)))
+                s.play()
+        except Exception:
+            pygame.time.delay(900)
+
+        choice = None
+        button_w, button_h = 130, 44
+        center_x = screen.get_width() // 2
+        retry_rect = pygame.Rect(center_x - button_w // 2, screen.get_height()//2 + 10, button_w, button_h)
+
+        while choice is None:
+            dt = clock.tick(60)
+            for ev in pygame.event.get():
+                if ev.type == pygame.QUIT:
+                    pygame.quit(); raise SystemExit
+                if ev.type == pygame.KEYDOWN and ev.key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_r):
+                    choice = "retry"
+                if ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
+                    if retry_rect.collidepoint(ev.pos):
+                        choice = "retry"
+
+            overlay = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
+            overlay.fill((0, 0, 0, 170))
+            screen.blit(overlay, (0, 0))
+            try:
+                title_font = pygame.font.Font(FONT_PATH, 32)
+                button_font = pygame.font.Font(FONT_PATH, 20)
+            except Exception:
+                title_font = pygame.font.SysFont(None, 32)
+                button_font = pygame.font.SysFont(None, 20)
+            t = title_font.render("Iono has fallen...", True, (255, 90, 90))
+            screen.blit(t, (center_x - t.get_width()//2, screen.get_height()//2 - 70))
+
+            pygame.draw.rect(screen, (50, 130, 60), retry_rect, border_radius=8)
+            pygame.draw.rect(screen, (220, 240, 220), retry_rect, 2, border_radius=8)
+            retry_text = button_font.render("Retry", True, (255, 255, 255))
+            screen.blit(retry_text, retry_text.get_rect(center=retry_rect.center))
+            pygame.display.flip()
+
+        return False, True
+    return False, True
+
+
+# ============================================================================
+# Pokémon-Style Combat State Engine
+# ============================================================================
+
+class CombatState:
+    """
+    State-of-the-art Pokémon battle engine:
+    - 2.5D diagonal camera perspective (Iono on lower-left dais, Boss on upper-right dais).
+    - Dual Pokémon HUD status plinths with smoothly lerping HP bars and status badges.
+    - Narrative typewriter dialogue console with advance indicator.
+    - 2x2 Pokémon command menu & 4-move selection grid with PP, type pill badges, and tooltips.
+    - Speed-based turn resolution sequence with sprite lunging, hit flashes, and floating combat text.
+    """
+
+    BOSS_SCALE_MAP = {
+        "Sloth": 1.0,
+        "Pride": 1.4,
+        "Wrath": 1.6,
+        "Envy": 1.0,
+        "Gluttony": 1.5,
+        "Lust": 1.0,
+        "Greed": 0.85,
+    }
+
+    BOSS_POS_OFFSETS = {
+        "Sloth": (-40, 30),
+        "Pride": (-30, 0),
+        "Wrath": (10, -20),
+        "Envy": (-30, 30),
+        "Gluttony": (-20, 0),
+        "Lust": (-40, 30),
+        "Greed": (-50, 40),
+    }
+
+    def __init__(self, player_actor: BattleActor, boss_actor: BattleActor, screen, font, clock):
+        self.player_actor = player_actor
+        self.boss_actor = boss_actor
+        self.player = player_actor   # Backward compatibility
+        self.boss = boss_actor       # Backward compatibility
+        self.screen = screen
+        self.clock = clock
+
+        sw, sh = screen.get_size()
+
+        try:
+            self.font_tiny  = pygame.font.Font(FONT_PATH, 14)
+            self.font_small = pygame.font.Font(FONT_PATH, 17)
+            self.font_med   = pygame.font.Font(FONT_PATH, 22)
+            self.font_large = pygame.font.Font(FONT_PATH, 28)
+        except Exception:
+            self.font_tiny  = pygame.font.SysFont(None, 14)
+            self.font_small = pygame.font.SysFont(None, 17)
+            self.font_med   = pygame.font.SysFont(None, 22)
+            self.font_large = pygame.font.SysFont(None, 28)
+
+        # Background
+        bg_path = _resolve_asset_path("Backgrounds/combat_bg.png")
+        if bg_path:
+            self.bg_image = pygame.image.load(bg_path).convert()
+            self.bg_image = pygame.transform.scale(self.bg_image, (sw, sh))
+        else:
+            self.bg_image = None
+
+        # Sprite Scaling & Staging Positions
+        target_p_h = max(48, int(sh * 0.40))
+        self.player_image = self._scale_to_h(getattr(player_actor, "image", None), target_p_h)
+
+        b_name = boss_actor.name
+        b_mult = self.BOSS_SCALE_MAP.get(b_name, 1.0)
+        target_b_h = max(48, int(sh * 0.32 * b_mult))
+        self.boss_image = self._scale_to_h(getattr(boss_actor, "image", None), target_b_h)
+
+        # 2.5D Battle Daises (scaled proportionally to 1280x720)
+        self.player_dais_center = (int(sw * 0.24), int(sh * 0.62))
+        self.boss_dais_center   = (int(sw * 0.76), int(sh * 0.35))
+
+        # Compute sprite feet placement on respective daises
+        pw = self.player_image.get_width() if self.player_image else 96
+        ph = self.player_image.get_height() if self.player_image else 96
+        self.player_anchor = (self.player_dais_center[0] - pw // 2, self.player_dais_center[1] - ph + 18)
+
+        bw = self.boss_image.get_width() if self.boss_image else 96
+        bh = self.boss_image.get_height() if self.boss_image else 96
+        boff = self.BOSS_POS_OFFSETS.get(b_name, (0, 0))
+        self.boss_anchor = (self.boss_dais_center[0] - bw // 2 + boff[0], self.boss_dais_center[1] - bh + 24 + boff[1])
+
+        # Interactive Battle HUD Layout (Clean 1280 x 720 safe framing)
+        hud_w = 430
+        self.boss_hud_rect   = pygame.Rect(44, 30, hud_w, 98)
+        self.player_hud_rect = pygame.Rect(sw - hud_w - 44, int(sh * 0.44), hud_w, 108)
+
+        # Bottom Console Containers (anchored to bottom of 1280x720 screen with 18px safe margin)
+        panel_h = 166
+        panel_y = sh - panel_h - 18
+        panel_w = sw - 56
+        self.bottom_panel_rect = pygame.Rect(28, panel_y, panel_w, panel_h)
+
+        dlg_w = int((panel_w - 36) * 0.52)
+        menu_w = panel_w - 36 - dlg_w
+        self.dialogue_rect     = pygame.Rect(self.bottom_panel_rect.x + 12, self.bottom_panel_rect.y + 10, dlg_w, panel_h - 20)
+        self.menu_panel_rect   = pygame.Rect(self.dialogue_rect.right + 12, self.bottom_panel_rect.y + 10, menu_w, panel_h - 20)
+
+        # 2x2 Main Action Menu Buttons
+        bx = self.menu_panel_rect.x + 10
+        by = self.menu_panel_rect.y + 10
+        bw_btn = (self.menu_panel_rect.width - 28) // 2
+        bh_btn = (self.menu_panel_rect.height - 28) // 2
+
+        self.main_buttons = [
+            {"label": "FIGHT", "rect": pygame.Rect(bx, by, bw_btn, bh_btn), "color": (230, 60, 60), "tag": "ATTACK"},
+            {"label": "RUNES", "rect": pygame.Rect(bx + bw_btn + 8, by, bw_btn, bh_btn), "color": (235, 180, 40), "tag": "BAG"},
+            {"label": "PRAY",  "rect": pygame.Rect(bx, by + bh_btn + 8, bw_btn, bh_btn), "color": (60, 190, 220), "tag": "HEAL"},
+            {"label": "FLEE",  "rect": pygame.Rect(bx + bw_btn + 8, by + bh_btn + 8, bw_btn, bh_btn), "color": (90, 130, 230), "tag": "RUN"},
+        ]
+
+        # 2x2 Move Selection Buttons
+        m_h_btn = 44
+        self.move_buttons = [
+            pygame.Rect(bx, by, bw_btn, m_h_btn),
+            pygame.Rect(bx + bw_btn + 8, by, bw_btn, m_h_btn),
+            pygame.Rect(bx, by + m_h_btn + 8, bw_btn, m_h_btn),
+            pygame.Rect(bx + bw_btn + 8, by + m_h_btn + 8, bw_btn, m_h_btn),
+        ]
+
+        # State Variables
+        self.phase = "main_menu"  # "main_menu", "move_menu", "rune_menu", "turn_executing", "ended"
+        self.main_menu_idx = 0
+        self.move_menu_idx = 0
+        self.rune_menu_idx = 0
+
+        self.return_to_save = False
+        self.active_rune = None
+        self._consumed_runes = []
+        self._runes_used_this_battle = set()
+        self._player_used_rune = False
+        self._boss_used_rune = False
+
+        # Visual Effects & Anim
+        self.tick = 0
+        self.screen_shake = 0
+        self.player_flash = 0
+        self.boss_flash = 0
+        self.player_lunge = [0.0, 0.0]
+        self.boss_lunge = [0.0, 0.0]
+        self._boss_alpha = 255
+        self.floating_texts = []
+
+        # Typewriter Narrative State
+        self.current_dialogue = f"What will {self.player.name} do?"
+        self.typewriter_text = self.current_dialogue
+        self.typewriter_progress = float(len(self.current_dialogue))
+        self.typewriter_speed = 1.4
+        self.typewriter_done = True
+        self._awaiting_advance = False
+        self._advance_callback = None
+        self._last_result_text = ""
+
+        # Turn Sequence Queue
+        self.turn_queue = []
+        self.step_delay = 0
+
+    def _scale_to_h(self, img, tgt_h):
+        if img is None:
+            return None
+        iw, ih = img.get_size()
+        if ih == 0:
+            return img
+        scale = tgt_h / float(ih)
+        nw = max(1, int(round(iw * scale)))
+        nh = max(1, int(round(ih * scale)))
+        return pygame.transform.scale(img, (nw, nh))
+
+    def add_floating_text(self, text, x, y, color=(255, 255, 255), size="med"):
+        f = self.font_large if size == "large" else self.font_med
+        self.floating_texts.append({
+            "text": str(text),
+            "x": float(x),
+            "y": float(y),
+            "color": color,
+            "life": 1.0,
+            "vy": -1.4,
+            "font": f
+        })
+
+    def set_dialogue(self, text: str, await_advance: bool = False, callback=None):
+        self.current_dialogue = str(text).strip()
+        self.typewriter_text = self.current_dialogue
+        self.typewriter_progress = 0.0
+        self.typewriter_done = False
+        self._awaiting_advance = await_advance
+        self._advance_callback = callback
 
     def _set_result_text(self, text, duration_ms=None):
-        """Set result text and schedule clearing after duration_ms (defaults to result_display_ms)."""
-        self.result_text = str(text) if text else ""
-        dur = int(duration_ms) if duration_ms is not None else int(self.result_display_ms)
-        try:
-            self._result_shown_until = pygame.time.get_ticks() + max(1, dur)
-        except Exception:
-            import time as _t
-            self._result_shown_until = int(_t.time() * 1000) + dur
+        """Compatibility helper."""
+        self.set_dialogue(text, await_advance=True)
 
-    # ---------------------------
-    # Menu logic
-    # ---------------------------
+    # ------------------------------------------------------------------------
+    # Input & Event Handling
+    # ------------------------------------------------------------------------
 
-    def select_option(self, choice):
-        if self.phase == "iono_menu":
-            if choice == "FIGHT":
-                self.phase = "fight_menu"
-                self.menu_items = list(self.fight_menu)
-                self.menu_rects = [pygame.Rect(self.menu_rects[0].x, self.menu_rects[0].y + i * 62, 240, 48)
-                                   for i in range(len(self.menu_items))]
-                self.menu_index = 0
-            elif choice == "RUNES":
-                if self._player_used_rune:
-                    self._set_result_text("Rune already used this battle.")
-                    self._awaiting_advance = True
-                    self._last_result_text = "Rune already used this battle."
-                    self.phase = "iono_menu"
-                    self.menu_items = list(self.iono_menu)
-                    self.menu_rects = [pygame.Rect(self.menu_rects[0].x, self.menu_rects[0].y + i * 62, 240, 48)
-                                       for i in range(len(self.menu_items))]
-                    self.menu_index = 0
+    def handle_event(self, ev):
+        if ev.type == pygame.KEYDOWN:
+            if ev.key == pygame.K_ESCAPE or ev.key == pygame.K_BACKSPACE:
+                if self.phase in ("move_menu", "rune_menu"):
+                    self.phase = "main_menu"
+                    play_sfx("E_Click.mp3", 0.5)
+                    self.set_dialogue(f"What will {self.player.name} do?", await_advance=False)
                     return
-                equipped = None
-                for r in getattr(self.player, "runes", []):
-                    if r.get("equipped"):
-                        equipped = r
+
+            if self._awaiting_advance and ev.key in (pygame.K_SPACE, pygame.K_RETURN, pygame.K_e):
+                self._handle_advance_input()
+                return
+
+            if self.phase == "main_menu":
+                self._handle_main_menu_keys(ev.key)
+            elif self.phase == "move_menu":
+                self._handle_move_menu_keys(ev.key)
+            elif self.phase == "rune_menu":
+                self._handle_rune_menu_keys(ev.key)
+
+        elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
+            if self._awaiting_advance:
+                self._handle_advance_input()
+                return
+
+            mx, my = ev.pos
+            if self.phase == "main_menu":
+                for idx, btn in enumerate(self.main_buttons):
+                    if btn["rect"].collidepoint(mx, my):
+                        self.main_menu_idx = idx
+                        self._trigger_main_menu_action()
                         break
-                if equipped:
-                    try:
-                        self.apply_rune_effect(equipped, owner="player")
-                        self._player_used_rune = True
-                    except Exception:
-                        pass
-                else:
-                    self._set_result_text("No equipped rune.")
-                    self._awaiting_advance = True
-                    self._last_result_text = "No equipped rune."
-                    self.phase = "iono_menu"
-                    self.menu_items = list(self.iono_menu)
-                    self.menu_rects = [pygame.Rect(self.menu_rects[0].x, self.menu_rects[0].y + i * 62, 240, 48)
-                                       for i in range(len(self.menu_items))]
-                    self.menu_index = 0
-            elif choice == "ESCAPE":
-                msg = per_boss_escape_lines.get(self.boss.name, f"{self.boss.name}: Run away, coward!")
-                self._set_result_text(msg)
-                self._awaiting_advance = True
-                self._last_result_text = msg
-                self._pending_escape = True
+            elif self.phase == "move_menu":
+                for idx, r in enumerate(self.move_buttons):
+                    if r.collidepoint(mx, my):
+                        self.move_menu_idx = idx
+                        self._trigger_move_action(idx)
+                        break
 
-        elif self.phase == "fight_menu":
-            self.execute_fight(choice)
+        elif ev.type == pygame.MOUSEMOTION:
+            mx, my = ev.pos
+            if self.phase == "main_menu":
+                for idx, btn in enumerate(self.main_buttons):
+                    if btn["rect"].collidepoint(mx, my):
+                        self.main_menu_idx = idx
+            elif self.phase == "move_menu":
+                for idx, r in enumerate(self.move_buttons):
+                    if r.collidepoint(mx, my):
+                        self.move_menu_idx = idx
 
-        elif self.phase == "rune_menu":
-            runes = getattr(self.player, "runes", [])
+    def _handle_advance_input(self):
+        if not self.typewriter_done:
+            self.typewriter_progress = float(len(self.typewriter_text))
+            self.typewriter_done = True
+        else:
+            self._awaiting_advance = False
+            play_sfx("E_Click.mp3", 0.5)
+            if self._advance_callback:
+                cb = self._advance_callback
+                self._advance_callback = None
+                cb()
+            elif self.turn_queue:
+                self.execute_next_turn_step()
+            else:
+                self.phase = "main_menu"
+                self.set_dialogue(f"What will {self.player.name} do?", await_advance=False)
 
+    def _handle_main_menu_keys(self, key):
+        old_idx = self.main_menu_idx
+        if key in (pygame.K_w, pygame.K_UP, pygame.K_s, pygame.K_DOWN):
+            self.main_menu_idx = (self.main_menu_idx + 2) % 4
+        elif key in (pygame.K_a, pygame.K_LEFT, pygame.K_d, pygame.K_RIGHT):
+            self.main_menu_idx = self.main_menu_idx ^ 1
+        elif key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_e):
+            self._trigger_main_menu_action()
+            return
+        if self.main_menu_idx != old_idx:
+            play_sfx("E_Click.mp3", 0.4)
+
+    def _trigger_main_menu_action(self):
+        play_sfx("E_Click.mp3", 0.6)
+        if self.main_menu_idx == 0:  # FIGHT
+            self.phase = "move_menu"
+            self.move_menu_idx = 0
+        elif self.main_menu_idx == 1:  # RUNES
+            runes = getattr(self.player_actor, "runes", [])
             if not runes:
-                self._set_result_text("No runes available.")
-                self.phase = "iono_menu"
-                self.menu_items = list(self.iono_menu)
-                self.menu_rects = [pygame.Rect(self.menu_rects[0].x, self.menu_rects[0].y + i * 62, 240, 48)
-                                   for i in range(len(self.menu_items))]
-                self.menu_index = 0
+                self.set_dialogue("You have no runes equipped in your satchel.", await_advance=True)
+            else:
+                self.phase = "rune_menu"
+                self.rune_menu_idx = 0
+        elif self.main_menu_idx == 2:  # PRAY
+            self.execute_pray()
+        elif self.main_menu_idx == 3:  # FLEE
+            self.execute_flee()
+
+    def _handle_move_menu_keys(self, key):
+        old_idx = self.move_menu_idx
+        if key in (pygame.K_w, pygame.K_UP, pygame.K_s, pygame.K_DOWN):
+            self.move_menu_idx = (self.move_menu_idx + 2) % 4
+        elif key in (pygame.K_a, pygame.K_LEFT, pygame.K_d, pygame.K_RIGHT):
+            self.move_menu_idx = self.move_menu_idx ^ 1
+        elif key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_e):
+            self._trigger_move_action(self.move_menu_idx)
+            return
+        if self.move_menu_idx != old_idx:
+            play_sfx("E_Click.mp3", 0.4)
+
+    def _trigger_move_action(self, move_idx):
+        if move_idx >= len(self.player_actor.moves):
+            return
+        move = self.player_actor.moves[move_idx]
+        if not move.can_use():
+            play_sfx("E_Click.mp3", 0.3)
+            self.add_floating_text("NO PP!", self.player_hud_rect.centerx, self.player_hud_rect.centery, (255, 90, 90))
+            return
+        play_sfx("E_Click.mp3", 0.6)
+        move.consume_pp()
+        self.start_turn_round(player_move=move)
+
+    def _handle_rune_menu_keys(self, key):
+        runes = getattr(self.player_actor, "runes", [])
+        if not runes:
+            self.phase = "main_menu"
+            return
+        if key in (pygame.K_w, pygame.K_UP):
+            self.rune_menu_idx = (self.rune_menu_idx - 1) % len(runes)
+            play_sfx("E_Click.mp3", 0.4)
+        elif key in (pygame.K_s, pygame.K_DOWN):
+            self.rune_menu_idx = (self.rune_menu_idx + 1) % len(runes)
+            play_sfx("E_Click.mp3", 0.4)
+        elif key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_e):
+            chosen = runes[self.rune_menu_idx]
+            self.apply_rune_effect(chosen, owner="player")
+            self.phase = "main_menu"
+
+    # ------------------------------------------------------------------------
+    # Combat Turn Flow & Resolution
+    # ------------------------------------------------------------------------
+
+    def start_turn_round(self, player_move: Optional[Move]):
+        boss_move = self._select_boss_move()
+
+        # Speed and Priority calculation
+        p_prio = player_move.priority if player_move else 0
+        b_prio = boss_move.priority if boss_move else 0
+        p_spd = self.player_actor.get_effective_stat("spd")
+        b_spd = self.boss_actor.get_effective_stat("spd")
+
+        first_is_player = (p_prio > b_prio) or (p_prio == b_prio and p_spd >= b_spd)
+
+        self.turn_queue = []
+        if first_is_player:
+            if player_move:
+                self.turn_queue.append(("lunge", self.player_actor, player_move))
+                self.turn_queue.append(("hit", self.player_actor, self.boss_actor, player_move))
+                self.turn_queue.append(("check_faint",))
+            if boss_move:
+                self.turn_queue.append(("lunge", self.boss_actor, boss_move))
+                self.turn_queue.append(("hit", self.boss_actor, self.player_actor, boss_move))
+                self.turn_queue.append(("check_faint",))
+        else:
+            if boss_move:
+                self.turn_queue.append(("lunge", self.boss_actor, boss_move))
+                self.turn_queue.append(("hit", self.boss_actor, self.player_actor, boss_move))
+                self.turn_queue.append(("check_faint",))
+            if player_move:
+                self.turn_queue.append(("lunge", self.player_actor, player_move))
+                self.turn_queue.append(("hit", self.player_actor, self.boss_actor, player_move))
+                self.turn_queue.append(("check_faint",))
+
+        self.turn_queue.append(("status_ticks",))
+        self.turn_queue.append(("end_round",))
+
+        self.phase = "turn_executing"
+        self.execute_next_turn_step()
+
+    def _select_boss_move(self) -> Move:
+        moves = self.boss_actor.moves
+        if not moves:
+            return Move("struggle", "Struggle", ELEMENT_PHYSICAL, "PHYSICAL", 40, 100, 10, 10)
+
+        # Smart AI heuristic: heal if HP low
+        if self.boss_actor.hp <= self.boss_actor.max_hp * 0.30:
+            for m in moves:
+                if m.effect_type == "heal" and m.can_use():
+                    if random.random() < 0.65:
+                        m.consume_pp()
+                        return m
+
+        usable = [m for m in moves if m.can_use()]
+        chosen = random.choice(usable) if usable else random.choice(moves)
+        chosen.consume_pp()
+        return chosen
+
+    def execute_next_turn_step(self):
+        if not self.turn_queue:
+            self.phase = "main_menu"
+            self.set_dialogue(f"What will {self.player.name} do?", await_advance=False)
+            return
+
+        step = self.turn_queue.pop(0)
+        action = step[0]
+
+        if action == "lunge":
+            actor = step[1]
+            move = step[2]
+            # Check Status (Sleep / Stun / Charm)
+            if actor.status == STATUS_SLEEP:
+                if random.random() < 0.50:
+                    self.set_dialogue(f"{actor.name} is fast asleep and cannot move!", await_advance=True)
+                    # Skip corresponding hit
+                    if self.turn_queue and self.turn_queue[0][0] == "hit":
+                        self.turn_queue.pop(0)
+                    return
+                else:
+                    actor.status = None
+                    self.add_floating_text("WOKE UP!", 240 if actor == self.player_actor else 780, 200, (120, 240, 140))
+
+            if actor.status == STATUS_CHARM and random.random() < 0.50:
+                self.set_dialogue(f"{actor.name} is deeply infatuated and hesitated to attack!", await_advance=True)
+                if self.turn_queue and self.turn_queue[0][0] == "hit":
+                    self.turn_queue.pop(0)
                 return
 
-            if self.menu_index >= len(runes):
-                self._set_result_text("Invalid rune selection.")
-                return
-
-            chosen_rune = runes[self.menu_index]
-            rname = chosen_rune.get("name", "Unknown Rune")
-            rdesc = chosen_rune.get("desc", "")
-            self._set_result_text(f"Rune: {rname} — {rdesc}" if rdesc else f"Rune: {rname}")
-            icon_path = chosen_rune.get("image", "")
-            icon = None
-            if icon_path:
-                resolved = _resolve_asset_path(icon_path)
-                if resolved and os.path.exists(resolved):
-                    try:
-                        icon = pygame.image.load(resolved).convert_alpha()
-                    except Exception:
-                        pass
-            self.active_rune = {
-                "icon": icon,
-                "owner": "player",
-                "started_at": pygame.time.get_ticks(),
-                "duration": 2200,
-            }
-            try:
-                self.apply_rune_effect(chosen_rune, owner="player")
-            except Exception:
-                pass
-
-            self.phase = "iono_menu"
-            self.menu_items = list(self.iono_menu)
-            self.menu_rects = [pygame.Rect(self.menu_rects[0].x, self.menu_rects[0].y + i * 62, 240, 48)
-                               for i in range(len(self.menu_items))]
-            self.menu_index = 0
-
-    # ---------------------------
-    # Fight logic (RPS)
-    # ---------------------------
-    def execute_fight(self, move):
-        """Resolve player move vs boss move (RPS), apply damage/buffs, then show result and wait for E to continue."""
-
-        if getattr(self.player, "_temp_effects", {}).get("skip_next_turn"):
-            self.player._temp_effects["skip_next_turn"] = False
-            self._set_result_text("You are still resting this turn...")
-            self._awaiting_advance = True
-            self._last_result_text = "You are still resting this turn..."
-            return
-        if getattr(self.boss, "_temp_effects", {}).get("skip_next_turn"):
-            self.boss._temp_effects["skip_next_turn"] = False
-            self._set_result_text(f"{self.boss.name} is still recovering and skips their turn!")
-            self._awaiting_advance = True
-            self._last_result_text = f"{self.boss.name} is still recovering and skips their turn!"
-            return
-
-        # Special: if boss hp <= half max and hasn't used rune yet, use its rune (2nd phase typa seee)
-        if not self._boss_used_rune and getattr(self.boss, "hp", 999) <= getattr(self.boss, "max_hp", 100) // 2:
-            rune = BOSS_TO_RUNE.get(self.boss.name)
-            if rune:
-                self.apply_rune_effect(rune, owner="boss")
-                self._boss_used_rune = True
-                return
-        boss_move = random.choice(self.fight_menu)
-        winner = rps_winner(move, boss_move)
-
-        player_dmg = 70 #I Just Cranked this up for the Project Presentation. Normal Value will be at 5
-        boss_dmg = 5
-
-        if getattr(self, "active_buff", None) == "damage":
-            player_dmg *= 2
-            self.buff_turns -= 1
-            if self.buff_turns <= 0:
-                self.active_buff = None
-
-        dmg_red = getattr(self.player, "_temp_effects", {}).get("dmg_reduction", 0)
-        if dmg_red > 0:
-            player_dmg = max(0, player_dmg - dmg_red)
-            turns = getattr(self.player, "_temp_effects", {}).get("dmg_reduction_turns", 1)
-            turns -= 1
-            if turns > 0:
-                self.player._temp_effects["dmg_reduction_turns"] = turns
+            # Apply lunge impulse
+            if actor == self.player_actor:
+                self.player_lunge = [90.0, -38.0]
             else:
-                del self.player._temp_effects["dmg_reduction"]
-                if "dmg_reduction_turns" in self.player._temp_effects:
-                    del self.player._temp_effects["dmg_reduction_turns"]
+                self.boss_lunge = [-90.0, 38.0]
 
-        if getattr(self.boss, "active_buff", None) == "damage":
-            boss_dmg *= 2
-            self.boss.buff_turns -= 1
-            if self.boss.buff_turns <= 0:
-                self.boss.active_buff = None
+            play_sfx("Jumping.mp3", 0.4)
+            self.step_delay = 14
 
-        boss_dmg_red = getattr(self.boss, "_temp_effects", {}).get("dmg_reduction", 0)
-        if boss_dmg_red > 0:
-            boss_dmg = max(0, boss_dmg - boss_dmg_red)
-            turns = getattr(self.boss, "_temp_effects", {}).get("dmg_reduction_turns", 1)
-            turns -= 1
-            if turns > 0:
-                self.boss._temp_effects["dmg_reduction_turns"] = turns
+        elif action == "hit":
+            attacker, defender, move = step[1], step[2], step[3]
+            # Reset lunges
+            self.player_lunge = [0.0, 0.0]
+            self.boss_lunge = [0.0, 0.0]
+
+            res = calculate_attack(attacker, defender, move)
+
+            # Visual & Audio Feedback
+            if res.is_miss:
+                tx = self.player_dais_center[0] if defender == self.player_actor else self.boss_dais_center[0]
+                ty = self.player_dais_center[1] - 80 if defender == self.player_actor else self.boss_dais_center[1] - 60
+                self.add_floating_text("MISS!", tx, ty, (180, 180, 180), size="med")
+            elif res.damage > 0:
+                tx = self.player_dais_center[0] if defender == self.player_actor else self.boss_dais_center[0]
+                ty = self.player_dais_center[1] - 80 if defender == self.player_actor else self.boss_dais_center[1] - 60
+
+                if defender == self.player_actor:
+                    self.player_flash = 12
+                else:
+                    self.boss_flash = 12
+
+                # Screen shake scales with crit / super-effective
+                self.screen_shake = 12 if (res.is_crit or res.multiplier >= 1.5) else 5
+
+                dmg_color = (255, 220, 50) if res.is_crit else (255, 75, 75)
+                self.add_floating_text(f"-{res.damage}", tx, ty, dmg_color, size="large" if res.is_crit else "med")
+
+                if res.multiplier >= 1.5:
+                    self.add_floating_text("SUPER EFFECTIVE!", tx, ty - 26, (255, 230, 80), size="med")
+                elif res.multiplier <= 0.6:
+                    self.add_floating_text("NOT VERY EFFECTIVE", tx, ty - 26, (160, 160, 160), size="small")
+
+            if res.healed > 0:
+                tx = self.player_dais_center[0] if attacker == self.player_actor else self.boss_dais_center[0]
+                ty = self.player_dais_center[1] - 80 if attacker == self.player_actor else self.boss_dais_center[1] - 60
+                self.add_floating_text(f"+{res.healed} HP", tx, ty, (80, 240, 100), size="large")
+
+            if res.status_applied:
+                tx = self.player_dais_center[0] if defender == self.player_actor else self.boss_dais_center[0]
+                ty = self.player_dais_center[1] - 60 if defender == self.player_actor else self.boss_dais_center[1] - 40
+                col = STATUS_COLORS.get(res.status_applied, (255, 255, 255))
+                self.add_floating_text(f"[{res.status_applied}]", tx, ty, col, size="large")
+
+            self.set_dialogue(res.message, await_advance=True)
+
+        elif action == "check_faint":
+            if self.boss_actor.is_fainted or self.player_actor.is_fainted:
+                self.phase = "ended"
+                self.turn_queue.clear()
             else:
-                del self.boss._temp_effects["dmg_reduction"]
-                if "dmg_reduction_turns" in self.boss._temp_effects:
-                    del self.boss._temp_effects["dmg_reduction_turns"]
+                self.execute_next_turn_step()
 
-        text = self._flavor_for_result(move, boss_move, winner, a_name="Iono", b_name=self.boss.name)
+        elif action == "status_ticks":
+            msgs = []
+            for actor, pos in [(self.player_actor, self.player_dais_center), (self.boss_actor, self.boss_dais_center)]:
+                if actor.status == STATUS_BURN and not actor.is_fainted:
+                    chip = max(1, int(actor.max_hp * 0.06))
+                    actor.take_damage(chip)
+                    self.add_floating_text(f"-{chip} [BRN]", pos[0], pos[1] - 70, (255, 100, 40))
+                    msgs.append(f"{actor.name} was hurt by its burn!")
+                elif actor.status == STATUS_POISON and not actor.is_fainted:
+                    chip = max(1, int(actor.max_hp * 0.08))
+                    actor.take_damage(chip)
+                    self.add_floating_text(f"-{chip} [PSN]", pos[0], pos[1] - 70, (190, 70, 220))
+                    msgs.append(f"{actor.name} was hurt by poison!")
 
-        if move.lower() == "distract" and boss_move.lower() == "distract":
-            self._set_result_text(text)
-            self._awaiting_advance = True
-            self._last_result_text = text
-            return
+            # Reset turn defense guards
+            self.player_actor.is_guarding = False
+            self.boss_actor.is_guarding = False
 
-        if winner == 1:
-            self.boss.hp = max(0, self.boss.hp - player_dmg)
-        elif winner == 2:
-            if getattr(self, "boss_skip_next", False):
-                text += "\nThe foe was stunned and couldn't strike!"
-                self.boss_skip_next = False
-            elif getattr(self.player, "_skip_next", False):
-                text += "\nYou were slowed and couldn't dodge!"
-                self.player._skip_next = False
+            if msgs:
+                self.set_dialogue(" ".join(msgs), await_advance=True)
             else:
-                self.player.hp = max(0, self.player.hp - boss_dmg)
+                self.execute_next_turn_step()
 
-        # Display the resulting text and wait for player advance (E/Enter/Space)
-        self._set_result_text(text)
-        self._awaiting_advance = True
-        self._last_result_text = text
+        elif action == "end_round":
+            self.phase = "main_menu"
+            self.set_dialogue(f"What will {self.player.name} do?", await_advance=False)
 
-        if self.player.hp <= 0 or self.boss.hp <= 0:
-            self.phase = "ended"
+    def execute_pray(self):
+        heal_amt = self.player_actor.heal(int(self.player_actor.max_hp * 0.25))
+        self.add_floating_text(f"+{heal_amt} HP", self.player_dais_center[0], self.player_dais_center[1] - 80, (90, 240, 140), size="large")
+        self.start_turn_round(player_move=None)
+        self.set_dialogue(f"Iono channeled the stars and recovered {heal_amt} HP!", await_advance=True)
 
-    # ---------------------------
-    # Skill execution
-    # ---------------------------
-
-    def execute_skill(self, skill):
-        st = skill.get("type", "")
-        name = skill.get("name", "Skill")
-        desc = skill.get("desc", "")
-        msg = f"Iono used {name}! {desc}"
-        self._set_result_text(msg)
-        self._awaiting_advance = True
-        self._last_result_text = msg
-        if st == "buff":
-            self.active_buff = "damage"
-            self.buff_turns = skill.get("turns", 1)
-        elif st == "heal":
-            heal_amt = skill.get("value", 25)
-            self.player.hp = min(self.player.max_hp, self.player.hp + heal_amt)
-        elif st == "damage":
-            dmg = skill.get("value", 30)
-            self.boss.hp = max(0, self.boss.hp - dmg)
-
-        self.phase = "iono_menu"
-        self.menu_items = list(self.iono_menu)
-        self.menu_rects = [pygame.Rect(self.menu_rects[0].x, self.menu_rects[0].y + i * 62, 240, 48)
-                           for i in range(len(self.menu_items))]
-        self.menu_index = 0
-
-    def _draw_rune_description(self, runes, index):
-        """Draw the name + description for the rune at index in the right-hand dialog area."""
-        runes = getattr(self.player, "runes", [])
-        if not runes or index < 0 or index >= len(runes):
-            return
-        r = runes[index]
-        name = r.get("name", "Unknown Rune")
-        desc = r.get("desc", "")
-        try:
-            from .settings import FONT_PATH
-            df = pygame.font.Font(FONT_PATH, 16)
-            nf = pygame.font.Font(FONT_PATH, 20)
-        except Exception:
-            df = pygame.font.SysFont(None, 16)
-            nf = pygame.font.SysFont(None, 20)
-
-        right_x = self.screen.get_width() // 2 + 80
-        bottom_y = self.screen.get_height() - 220
-        name_s = nf.render(name, True, (230,230,230))
-        self.screen.blit(name_s, (right_x, bottom_y))
-        lines = []
-        import textwrap
-        wrap_chars = 48
-        for chunk in textwrap.wrap(desc, width=wrap_chars):
-            lines.append(chunk)
-        oy = bottom_y + name_s.get_height() + 8
-        for ln in lines:
-            s = df.render(ln, True, (200,200,200))
-            self.screen.blit(s, (right_x, oy))
-            oy += s.get_height() + 4
-
-    # ---------------------------
-    # Escape visual + flag
-    # ---------------------------
+    def execute_flee(self):
+        esc_msg = per_boss_escape_lines.get(self.boss_actor.name, f"{self.boss_actor.name}: Fleeing already?")
+        self.set_dialogue(esc_msg, await_advance=True, callback=self.fade_and_escape)
 
     def fade_and_escape(self):
         surf = self.screen
         fade = pygame.Surface(surf.get_size())
         fade.fill((0, 0, 0))
-        for alpha in range(0, 255, 12):
+        for alpha in range(0, 255, 15):
             fade.set_alpha(alpha)
             self.draw_once_nonflipping()
             surf.blit(fade, (0, 0))
             pygame.display.flip()
             self.clock.tick(60)
-        pygame.time.delay(500)
+        pygame.time.delay(300)
         self.return_to_save = True
         self.phase = "ended"
 
     def fade_out_boss(self, duration_ms=700):
-        """
-        Animate boss sprite fading out by lowering self._boss_alpha.
-        Leaves self.boss_image = None at the end so it won't be drawn further.
-        """
         surf = self.screen
         steps = max(1, int(duration_ms / 16))
-        try:
-            for i in range(steps + 1):
-                frac = i / float(steps)
-                self._boss_alpha = int(max(0, 255 * (1.0 - frac)))
-                self.draw_once_nonflipping()
-                pygame.display.flip()
-                self.clock.tick(60)
-        except Exception:
-            pass
-        try:
-            self.boss_image = None
-        except Exception:
-            pass
+        for i in range(steps + 1):
+            frac = i / float(steps)
+            self._boss_alpha = int(max(0, 255 * (1.0 - frac)))
+            self.draw_once_nonflipping()
+            pygame.display.flip()
+            self.clock.tick(60)
+        self.boss_image = None
         self._boss_alpha = 255
 
-    # ---------------------------
-    # Drawing helpers
-    # ---------------------------
+    def apply_rune_effect(self, rune, owner="player"):
+        rid = rune.get("id", "").lower()
+        name = rune.get("name", rid.replace("_", " ").title())
+        if rid in self._runes_used_this_battle:
+            self.set_dialogue(f"You already invoked the {name} in this confrontation!", await_advance=True)
+            return
+
+        self._runes_used_this_battle.add(rid)
+        user = self.player_actor if owner == "player" else self.boss_actor
+        target = self.boss_actor if owner == "player" else self.player_actor
+
+        msg = f"Rune Invoked: {name}!"
+        if "wrath" in rid:
+            dmg = target.take_damage(35)
+            self.add_floating_text(f"-{dmg} TRUE DMG", self.boss_dais_center[0], self.boss_dais_center[1] - 80, (255, 50, 50), "large")
+            msg += f"\nFlames of fury scorch {target.name} for {dmg} True Damage!"
+        elif "pride" in rid:
+            user.atk_stage = min(3, user.atk_stage + 2)
+            msg += f"\nYour pride swells! Attack surged by 2 stages!"
+        elif "gluttony" in rid:
+            healed = user.heal(int(user.max_hp * 0.40))
+            self.add_floating_text(f"+{healed} HP", self.player_dais_center[0], self.player_dais_center[1] - 80, (180, 80, 220), "large")
+            msg += f"\nYou feast on ambient essence, restoring {healed} HP!"
+        elif "sloth" in rid:
+            target.spd_stage = max(-3, target.spd_stage - 2)
+            msg += f"\nGlacial apathy engulfs {target.name}, crippling their Speed!"
+        elif "lust" in rid:
+            target.apply_status(STATUS_CHARM, duration=3)
+            msg += f"\n{target.name} was infatuated by the beguiling light!"
+        elif "greed" in rid:
+            healed = user.heal(25)
+            user.def_stage = min(3, user.def_stage + 1)
+            msg += f"\nGolden protection restores {healed} HP and hardens Defense!"
+        else:
+            msg += "\nThe rune pulses with ancient quietude..."
+
+        try:
+            sound_path = os.path.join(ASSETS_PATH, "Music", "RuneActivation.mp3")
+            if os.path.exists(sound_path):
+                s = pygame.mixer.Sound(sound_path)
+                s.set_volume(0.6)
+                s.play()
+        except Exception:
+            pass
+
+        self.set_dialogue(msg, await_advance=True)
+
+    # ------------------------------------------------------------------------
+    # Rendering & Visuals
+    # ------------------------------------------------------------------------
 
     def draw_once_nonflipping(self):
-        w, h = self.screen.get_size()
+        self.tick += 1
+
+        # Smooth HP Lerping
+        self.player_actor.update_lerp_hp()
+        self.boss_actor.update_lerp_hp()
+
+        # Step Delay counter for animation sequencing
+        if self.step_delay > 0:
+            self.step_delay -= 1
+            if self.step_delay == 0 and self.turn_queue:
+                self.execute_next_turn_step()
+
+        # Screen Shake
+        ox, oy = 0, 0
+        if self.screen_shake > 0:
+            ox = random.randint(-self.screen_shake, self.screen_shake)
+            oy = random.randint(-self.screen_shake, self.screen_shake)
+            self.screen_shake -= 1
+
+        # 1. Background
         if self.bg_image:
-            self.screen.blit(self.bg_image, (0, 0))
+            self.screen.blit(self.bg_image, (ox, oy))
         else:
-            self.screen.fill((0, 0, 0))
+            self.screen.fill((14, 16, 24))
 
-        # --- Player sprite ---
-        if self.player_image:
-            px, py = self.player_anchor
-            self.screen.blit(self.player_image, (px, py))
+        # 2. Battle Daises (Pedestals)
+        self._draw_battle_dais(self.boss_dais_center[0] + ox, self.boss_dais_center[1] + oy, 310, 72,
+                               TYPE_COLORS.get(self.boss_actor.element, (180, 60, 60)))
+        self._draw_battle_dais(self.player_dais_center[0] + ox, self.player_dais_center[1] + oy, 270, 66,
+                               (100, 200, 255))
 
-
-        # --- Boss sprite ---
+        # 3. Boss Sprite
         if self.boss_image:
-            bx, by = self.boss_anchor
+            bx = self.boss_anchor[0] + int(self.boss_lunge[0]) + ox
+            by = self.boss_anchor[1] + int(self.boss_lunge[1]) + int(math.sin(self.tick * 0.05 + 1.2) * 5) + oy
             try:
                 bsurf = self.boss_image.copy()
-                bsurf.set_alpha(getattr(self, "_boss_alpha", 255))
+                if self._boss_alpha < 255:
+                    bsurf.set_alpha(self._boss_alpha)
+                if self.boss_flash > 0:
+                    self.boss_flash -= 1
+                    bsurf.fill((255, 255, 255, 180), special_flags=pygame.BLEND_RGBA_ADD)
                 self.screen.blit(bsurf, (bx, by))
             except Exception:
                 self.screen.blit(self.boss_image, (bx, by))
 
+        # 4. Player Sprite
+        if self.player_image:
+            px = self.player_anchor[0] + int(self.player_lunge[0]) + ox
+            py = self.player_anchor[1] + int(self.player_lunge[1]) + int(math.sin(self.tick * 0.06) * 4) + oy
+            try:
+                psurf = self.player_image.copy()
+                if self.player_flash > 0:
+                    self.player_flash -= 1
+                    psurf.fill((255, 255, 255, 180), special_flags=pygame.BLEND_RGBA_ADD)
+                self.screen.blit(psurf, (px, py))
+            except Exception:
+                self.screen.blit(self.player_image, (px, py))
 
-        # --- Menu column ---
+        # 5. Dual Pokémon HUD Stat Plinths
+        self._draw_hud_plinth(self.boss_hud_rect, self.boss_actor, is_player=False)
+        self._draw_hud_plinth(self.player_hud_rect, self.player_actor, is_player=True)
 
-        for i, rect in enumerate(self.menu_rects):
-            color = (210, 210, 210) if i != self.menu_index else (180, 180, 180)
-            pygame.draw.rect(self.screen, color, rect, border_radius=6)
-            label = self.font_med.render(self.menu_items[i], True, (16, 16, 16))
-            self.screen.blit(label, label.get_rect(center=rect.center))
+        # 6. Floating Combat Damage / Text
+        active_texts = []
+        for ft in self.floating_texts:
+            ft["y"] += ft["vy"]
+            ft["life"] -= 0.024
+            if ft["life"] > 0:
+                active_texts.append(ft)
+                alpha = int(255 * max(0.0, min(1.0, ft["life"] * 1.5)))
+                ts = ft["font"].render(ft["text"], True, ft["color"])
+                ts.set_alpha(alpha)
+                t_shadow = ft["font"].render(ft["text"], True, (10, 10, 10))
+                t_shadow.set_alpha(alpha)
+                tr = ts.get_rect(center=(int(ft["x"]), int(ft["y"])))
+                self.screen.blit(t_shadow, (tr.x + 2, tr.y + 2))
+                self.screen.blit(ts, tr)
+        self.floating_texts = active_texts
 
-        # --- Result (dialog) box ---
-        pygame.draw.rect(self.screen, (0, 0, 0), self.result_box)          
-        pygame.draw.rect(self.screen, (255, 255, 255), self.result_box, 2) 
+        # 7. Bottom Console
+        self._draw_bottom_console()
 
-        now = pygame.time.get_ticks()
-        if self.result_text and not getattr(self, "_awaiting_advance", False) and now >= getattr(self, "_result_shown_until", 0):
-            self.result_text = ""
-            self._result_shown_until = 0
+    def _draw_battle_dais(self, cx, cy, width, height, glow_color):
+        """Draws an elliptical floating platform dais with 3D drop shadow."""
+        shadow = pygame.Surface((width + 20, height + 16), pygame.SRCALPHA)
+        pygame.draw.ellipse(shadow, (0, 0, 0, 120), (10, 8, width, height))
+        self.screen.blit(shadow, (cx - (width + 20) // 2, cy - (height + 16) // 2 + 8))
 
-        if self.result_text:
-            font_for_dialog = self.font_med
-            text = self.result_text.replace("\t", " ")
-            words = text.split()
-            max_w = self.result_box.width - 16
-            lines = []
-            cur_line = ""
-            for wrd in words:
-                test_line = cur_line + (" " if cur_line else "") + wrd
-                if font_for_dialog.size(test_line)[0] <= max_w:
-                    cur_line = test_line
-                else:
-                    if cur_line:
-                        lines.append(cur_line)
-                    cur_line = wrd
-            if cur_line:
-                lines.append(cur_line)
-            line_h = font_for_dialog.get_linesize()
-            total_h = len(lines) * line_h
-            start_y = self.result_box.top + (self.result_box.height - total_h) // 2
-            for i, ln in enumerate(lines):
-                surf = font_for_dialog.render(ln, True, (255, 255, 255))
-                self.screen.blit(surf, surf.get_rect(center=(self.result_box.centerx, start_y + i * line_h + line_h//2)))
-        else:
+        dais = pygame.Surface((width, height), pygame.SRCALPHA)
+        pygame.draw.ellipse(dais, (20, 24, 34, 245), (0, 0, width, height))
+        pygame.draw.ellipse(dais, (*glow_color, 160), (0, 0, width, height), 3)
+        pygame.draw.ellipse(dais, (*glow_color, 80), (6, 4, width - 12, height - 8), 1)
+        self.screen.blit(dais, (cx - width // 2, cy - height // 2))
 
-            # --- HP bars inside dialog box (cleaner visual) ---
-            pad_x = 16
-            pad_y = 14
-            bar_gap = 18
-            bar_w = self.result_box.width - pad_x * 2
-            bar_h = 10
-            base_x = self.result_box.left + pad_x
-            base_y = self.result_box.top + pad_y
+    def _draw_hud_plinth(self, rect: pygame.Rect, actor: BattleActor, is_player: bool):
+        """Renders a sleek Pokémon-style status banner with lerping health bar and badges."""
+        bg_surf = pygame.Surface((rect.width, rect.height), pygame.SRCALPHA)
+        border_col = (110, 200, 255) if is_player else TYPE_COLORS.get(actor.element, (220, 70, 70))
+        pygame.draw.rect(bg_surf, (16, 18, 26, 235), (0, 0, rect.width, rect.height), border_radius=10)
+        pygame.draw.rect(bg_surf, border_col, (0, 0, rect.width, rect.height), 2, border_radius=10)
+        self.screen.blit(bg_surf, rect.topleft)
 
-            def draw_hp_bar(label, cur, mx, y, fill_color, bg_color=(30, 30, 30), border_color=(255, 255, 255)):
-                pygame.draw.rect(self.screen, bg_color, (base_x, y, bar_w, bar_h))
-                ratio = max(0.0, min(1.0, cur / mx))
-                fill_w = int(bar_w * ratio)
-                if fill_w > 0:
-                    pygame.draw.rect(self.screen, fill_color, (base_x, y, fill_w, bar_h))
-                    glow = pygame.Surface((fill_w, bar_h + 3), pygame.SRCALPHA)
-                    glow.fill((*fill_color, 50))
-                    self.screen.blit(glow, (base_x, y - 1))
-                pygame.draw.rect(self.screen, border_color, (base_x, y, bar_w, bar_h), 1)
-                txt = self.font_small.render(f"{label}: {cur}/{mx}", True, (255, 255, 255))
-                self.screen.blit(txt, (base_x + 4, y - txt.get_height() - 2))
+        # Name & Level Header
+        name_txt = self.font_med.render(actor.name.upper(), True, (255, 255, 255))
+        self.screen.blit(name_txt, (rect.x + 14, rect.y + 10))
 
+        # Type / Element Tag
+        elem_col = TYPE_COLORS.get(actor.element, (200, 200, 200))
+        elem_txt = self.font_tiny.render(f"[{actor.element}]", True, elem_col)
+        self.screen.blit(elem_txt, (rect.x + 18 + name_txt.get_width(), rect.y + 15))
 
-            p_cur = getattr(self.player, "hp", 0)
-            p_max = getattr(self.player, "max_hp", 100)
-            b_cur = getattr(self.boss, "hp", 0)
-            b_max = getattr(self.boss, "max_hp", 100)
-            box_center_y = self.result_box.centery
+        lvl_txt = self.font_small.render(f"Lv. {actor.level}", True, (255, 215, 80))
+        self.screen.blit(lvl_txt, (rect.right - lvl_txt.get_width() - 14, rect.y + 12))
 
-            bar_h = 10
-            bar_gap = 18
+        # Status Condition Pill Badge
+        if actor.status:
+            scol = STATUS_COLORS.get(actor.status, (255, 100, 100))
+            s_rect = pygame.Rect(rect.right - 54, rect.y + 36, 40, 18)
+            pygame.draw.rect(self.screen, scol, s_rect, border_radius=4)
+            stxt = self.font_tiny.render(actor.status, True, (15, 15, 15))
+            self.screen.blit(stxt, stxt.get_rect(center=s_rect.center))
 
-            boss_y = int(box_center_y - (bar_h // 2)) + int(getattr(self, "boss_hp_bar_offset_y", 0))
+        # HP Bar
+        bx = rect.x + 44
+        by = rect.y + 40
+        bw = rect.width - 60 - (46 if actor.status else 0)
+        bh = 12
 
-            default_player_above = bar_h + 15  
-            player_y = boss_y - default_player_above + int(getattr(self, "hp_bar_offset_y", 0))
+        hp_lbl = self.font_tiny.render("HP", True, (255, 220, 60))
+        self.screen.blit(hp_lbl, (rect.x + 16, by - 1))
 
-            draw_hp_bar(self.player.name, p_cur, p_max, player_y, (200, 60, 60))
-            draw_hp_bar(self.boss.name, b_cur, b_max, boss_y, (230, 210, 60))
+        # HP Bar Background
+        pygame.draw.rect(self.screen, (34, 36, 44), (bx, by, bw, bh), border_radius=4)
 
-        self._hp_pulse_tick += self._hp_pulse_dir * 0.08
-        if self._hp_pulse_tick > 1.6 or self._hp_pulse_tick < -1.6:
-            self._hp_pulse_dir *= -1
+        ratio = max(0.0, min(1.0, actor.display_hp / float(actor.max_hp)))
+        fill_w = int(bw * ratio)
+        if fill_w > 0:
+            if ratio > 0.50:
+                bar_col = (60, 210, 85)     # Healthy Green
+            elif ratio > 0.20:
+                bar_col = (245, 190, 45)    # Caution Yellow
+            else:
+                pulse = int(math.sin(self.tick * 0.2) * 25)
+                bar_col = (min(255, 230 + pulse), 40, 40) # Danger Red with pulse
+            pygame.draw.rect(self.screen, bar_col, (bx, by, fill_w, bh), border_radius=4)
 
+        pygame.draw.rect(self.screen, (220, 220, 230), (bx, by, bw, bh), 1, border_radius=4)
 
-        self._e_alpha += self._e_alpha_dir * 5
-        if self._e_alpha <= 100:
-            self._e_alpha = 100
-            self._e_alpha_dir = 1
-        if self._e_alpha >= 255:
-            self._e_alpha = 255
-            self._e_alpha_dir = -1
+        # Exact Numbers on Player Bar
+        if is_player:
+            num_txt = self.font_tiny.render(f"{int(actor.display_hp)} / {actor.max_hp}", True, (220, 220, 220))
+            self.screen.blit(num_txt, (rect.right - num_txt.get_width() - 14, by + 16))
 
-        if self.result_text and getattr(self, "_awaiting_advance", False):
-            ep = self._e_prompt.copy()
-            ep.set_alpha(int(self._e_alpha))
-            ex = self.result_box.right - ep.get_width() - 12
-            ey = self.result_box.top + 12
-            self.screen.blit(ep, (ex, ey))
+            # AP / Astral Energy Bar underneath
+            ap_y = by + 26
+            ap_w = bw - 80
+            pygame.draw.rect(self.screen, (24, 28, 38), (bx, ap_y, ap_w, 6), border_radius=3)
+            pygame.draw.rect(self.screen, (90, 210, 255), (bx, ap_y, int(ap_w * 0.85), 6), border_radius=3)
+            ap_lbl = self.font_tiny.render("AP", True, (100, 210, 255))
+            self.screen.blit(ap_lbl, (rect.x + 16, ap_y - 3))
 
-        now = pygame.time.get_ticks()
-        if not self.result_text and not getattr(self, "_awaiting_advance", False) and now - self._last_boss_dialog_time > 8000:
-            boss_dialogs = per_boss_combat_dialogs.get(self.boss.name, [])
-            if boss_dialogs:
-                dialog_text = random.choice(boss_dialogs)
-                self._set_result_text(dialog_text, 4000)  
-                self._awaiting_advance = True
-                self._last_result_text = dialog_text
-                self._last_boss_dialog_time = now
+    def _draw_bottom_console(self):
+        """Draws narrative typewriter window and command/move selector console."""
+        # Container
+        pygame.draw.rect(self.screen, (12, 14, 22), self.bottom_panel_rect, border_radius=8)
+        pygame.draw.rect(self.screen, (60, 70, 95), self.bottom_panel_rect, 2, border_radius=8)
+
+        # 1. Left Narrative Typewriter Pane
+        pygame.draw.rect(self.screen, (8, 9, 14), self.dialogue_rect, border_radius=6)
+        pygame.draw.rect(self.screen, (40, 48, 64), self.dialogue_rect, 1, border_radius=6)
+
+        # Typewriter text progress
+        if not self.typewriter_done:
+            self.typewriter_progress = min(float(len(self.typewriter_text)), self.typewriter_progress + self.typewriter_speed)
+            if self.typewriter_progress >= len(self.typewriter_text):
+                self.typewriter_done = True
+
+        visible_len = int(self.typewriter_progress)
+        disp_text = self.typewriter_text[:visible_len]
+
+        # Wrap text nicely
+        words = disp_text.split(" ")
+        lines = []
+        cur_line = ""
+        max_w = self.dialogue_rect.width - 24
+        for w in words:
+            test_line = f"{cur_line} {w}".strip()
+            if self.font_med.size(test_line)[0] <= max_w:
+                cur_line = test_line
+            else:
+                if cur_line: lines.append(cur_line)
+                cur_line = w
+        if cur_line: lines.append(cur_line)
+
+        dy = self.dialogue_rect.y + 14
+        for ln in lines:
+            tsurf = self.font_med.render(ln, True, (240, 240, 245))
+            self.screen.blit(tsurf, (self.dialogue_rect.x + 14, dy))
+            dy += self.font_med.get_linesize() + 2
+
+        # Bouncing Advance Indicator
+        if self._awaiting_advance and self.typewriter_done:
+            bounce = int(math.sin(self.tick * 0.15) * 3)
+            prompt_txt = self.font_tiny.render("[ Space / E ] ▼", True, (255, 215, 80))
+            self.screen.blit(prompt_txt, (self.dialogue_rect.right - prompt_txt.get_width() - 12,
+                                          self.dialogue_rect.bottom - prompt_txt.get_height() - 8 + bounce))
+
+        # 2. Right Pane: Action Controls
+        pygame.draw.rect(self.screen, (10, 12, 18), self.menu_panel_rect, border_radius=6)
+        pygame.draw.rect(self.screen, (45, 54, 72), self.menu_panel_rect, 1, border_radius=6)
+
+        if self.phase == "main_menu":
+            for idx, btn in enumerate(self.main_buttons):
+                is_sel = (idx == self.main_menu_idx)
+                r = btn["rect"]
+                bg_col = (28, 32, 46) if not is_sel else (46, 54, 78)
+                pygame.draw.rect(self.screen, bg_col, r, border_radius=6)
+                border_col = btn["color"] if is_sel else (60, 68, 88)
+                pygame.draw.rect(self.screen, border_col, r, 2 if is_sel else 1, border_radius=6)
+
+                lbl = self.font_med.render(btn["label"], True, (255, 255, 255) if is_sel else (200, 200, 200))
+                self.screen.blit(lbl, (r.x + 22, r.y + 8))
+
+                tag = self.font_tiny.render(btn["tag"], True, btn["color"])
+                self.screen.blit(tag, (r.x + 24, r.y + 32))
+
+                if is_sel:
+                    cur = self.font_small.render("►", True, btn["color"])
+                    self.screen.blit(cur, (r.x + 6, r.y + 10))
+
+        elif self.phase == "move_menu":
+            moves = self.player_actor.moves
+            for idx, r in enumerate(self.move_buttons):
+                if idx >= len(moves): break
+                m = moves[idx]
+                is_sel = (idx == self.move_menu_idx)
+                has_pp = m.can_use()
+
+                bg_col = (26, 30, 44) if not is_sel else (42, 50, 72)
+                pygame.draw.rect(self.screen, bg_col, r, border_radius=6)
+                t_col = TYPE_COLORS.get(m.sin_type, (200, 200, 200))
+                border_col = t_col if is_sel else (55, 64, 82)
+                pygame.draw.rect(self.screen, border_col, r, 2 if is_sel else 1, border_radius=6)
+
+                name_col = (255, 255, 255) if has_pp else (130, 130, 130)
+                lbl = self.font_small.render(m.name, True, name_col)
+                self.screen.blit(lbl, (r.x + 18, r.y + 4))
+
+                pp_col = (180, 220, 255) if has_pp else (255, 90, 90)
+                pp_txt = self.font_tiny.render(f"PP {m.pp}/{m.max_pp}", True, pp_col)
+                self.screen.blit(pp_txt, (r.right - pp_txt.get_width() - 8, r.y + 4))
+
+                # Type pill
+                type_rect = pygame.Rect(r.x + 18, r.y + 23, 70, 13)
+                pygame.draw.rect(self.screen, t_col, type_rect, border_radius=3)
+                type_lbl = self.font_tiny.render(m.sin_type[:6], True, (15, 15, 15))
+                self.screen.blit(type_lbl, type_lbl.get_rect(center=type_rect.center))
+
+                if is_sel:
+                    cur = self.font_tiny.render("►", True, t_col)
+                    self.screen.blit(cur, (r.x + 6, r.y + 7))
+
+            # Move description / tooltip bar
+            if self.move_menu_idx < len(moves):
+                sel_m = moves[self.move_menu_idx]
+                pwr_str = f"PWR: {sel_m.power}" if sel_m.power > 0 else "STATUS"
+                acc_str = f"ACC: {sel_m.accuracy}%" if sel_m.accuracy <= 100 else "ACC: --"
+                counter_hint = ""
+                b_elem = getattr(self.boss_actor, "element", "").upper()
+                target_str = getattr(sel_m, "counter_target", "").upper()
+                if target_str:
+                    if b_elem and (b_elem in target_str or "ALL" in target_str):
+                        counter_hint = f" [★ 2.0x vs {self.boss_actor.name}!]"
+                    else:
+                        counter_hint = f" [Counters: {sel_m.counter_target}]"
+                desc_str = f"{pwr_str}  {acc_str}{counter_hint} | {sel_m.description}"
+                tip_col = (255, 220, 80) if "★" in counter_hint else (215, 225, 240)
+                tip_surf = self.font_tiny.render(desc_str, True, tip_col)
+                self.screen.blit(tip_surf, (self.menu_panel_rect.x + 10, self.menu_panel_rect.bottom - 26))
+
+        elif self.phase == "rune_menu":
+            runes = getattr(self.player_actor, "runes", [])
+            ry = self.menu_panel_rect.y + 8
+            for idx, r in enumerate(runes[:3]):
+                is_sel = (idx == self.rune_menu_idx)
+                name = r.get("name", "Unknown Rune")
+                col = (255, 220, 80) if is_sel else (190, 190, 190)
+                prefix = "► " if is_sel else "  "
+                rtxt = self.font_small.render(f"{prefix}{name}", True, col)
+                self.screen.blit(rtxt, (self.menu_panel_rect.x + 12, ry))
+                ry += 24
+
+            if runes and self.rune_menu_idx < len(runes):
+                desc = runes[self.rune_menu_idx].get("desc", "")
+                dt = self.font_tiny.render(desc, True, (170, 180, 200))
+                self.screen.blit(dt, (self.menu_panel_rect.x + 12, self.menu_panel_rect.bottom - 24))
+
+        elif self.phase == "turn_executing":
+            txt = self.font_small.render("Turn in progress...", True, (160, 180, 210))
+            self.screen.blit(txt, txt.get_rect(center=self.menu_panel_rect.center))
 
     def draw(self):
         self.draw_once_nonflipping()
-        if self.phase == "rune_menu":
-            runes = getattr(self.player, "runes", None)
-            if runes is None:
-                runes = getattr(self.player, "skills", []) or []
-            self._draw_rune_description(runes, self.menu_index)
         pygame.display.flip()

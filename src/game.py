@@ -7,7 +7,7 @@ from datetime import datetime
 import pygame
 from pygame.locals import *
 
-from .settings import ASSETS_PATH, FONT_PATH, SCREEN_WIDTH, SCREEN_HEIGHT, FPS, ROOM_COLOR_DEFAULT, FLOOR_H
+from .settings import ASSETS_PATH, FONT_PATH, SCREEN_WIDTH, SCREEN_HEIGHT, FPS, ROOM_COLOR_DEFAULT, FLOOR_H, play_sfx
 from .player import Player
 
 # --- Boss-room system ---
@@ -820,46 +820,50 @@ def play():
                     on_shard_collected(player, current_room)
                 if event.key == K_e:
                     # Play E click sound
-                    try:
-                        if not pygame.mixer.get_init():
-                            pygame.mixer.init()
-                        sound_path = os.path.join(ASSETS_PATH, "Music", "E_click.mp3")
-                        if os.path.exists(sound_path):
-                            s = pygame.mixer.Sound(sound_path)
-                            try:
-                                from .SaveRoom import load_options
-                                opts = load_options()
-                                vol = float(opts.get("sfx_volume", 0.6))
-                            except Exception:
-                                vol = 0.6
-                            s.set_volume(max(0.0, min(1.0, vol)))
-                            s.play()
-                    except Exception:
-                        pass
+                    play_sfx("E_Click.mp3", 0.7)
                     npc = current_room.get('npc')
                     if npc:
                         proximity_rect = npc.rect.inflate(60, 20)
                         if player.rect.colliderect(proximity_rect):
-                            if not getattr(npc, '_dialog_active', False):
+                            # 1. If Sanctuary Shrine modal is currently open -> close it
+                            if current_room.get("_npc_menu_active"):
+                                current_room["_npc_menu_active"] = False
+                            # 2. If dialogue is currently active -> advance line-by-line
+                            elif getattr(npc, '_dialog_active', False):
+                                try:
+                                    npc.advance_dialog()
+                                except Exception:
+                                    idx = getattr(npc, '_dialog_index', 0) + 1
+                                    if idx >= len(getattr(npc, 'dialog', [])):
+                                        npc._dialog_active = False
+                                        npc._dialog_index = 0
+                                        npc.dialog_finished = True
+                                    else:
+                                        npc._dialog_index = idx
+                            # 3. If dialogue has not been completed yet -> start dialogue first!
+                            elif not getattr(npc, 'dialog_finished', False):
                                 try:
                                     npc.start_dialog()
                                 except Exception:
                                     npc._dialog_active = True
                                     npc._dialog_index = 0
+                            # 4. Only after dialogue is finished -> open Sanctuary Shrine!
                             else:
-                                if npc.rune_offer_mode and npc._dialog_index == len(npc.dialog) - 1:
-                                    # special handling for rune offer - wait for Y/N
-                                    pass
-                                else:
-                                    try:
-                                        npc.advance_dialog()
-                                    except Exception:
-                                        idx = getattr(npc, '_dialog_index', 0) + 1
-                                        if idx >= len(getattr(npc, 'dialog', [])):
-                                            npc._dialog_active = False
-                                            npc._dialog_index = 0
-                                        else:
-                                            npc._dialog_index = idx
+                                current_room["_npc_menu_active"] = True
+                                current_room.setdefault("_npc_menu_tab", 0)
+                                current_room.setdefault("_npc_pane", 0)
+                                current_room.setdefault("_npc_slot_idx", 0)
+                                current_room.setdefault("_npc_catalog_idx", 0)
+                                current_room.setdefault("_npc_rune_idx", 0)
+                elif event.key == pygame.K_t:
+                    # Press T to talk / re-read Keeper lore anytime
+                    npc = current_room.get('npc')
+                    if npc:
+                        proximity_rect = npc.rect.inflate(60, 20)
+                        if player.rect.colliderect(proximity_rect) and not current_room.get("_npc_menu_active"):
+                            npc.dialog_finished = False
+                            npc.start_dialog()
+                            play_sfx("E_Click.mp3", 0.7)
                 elif event.key == pygame.K_y or event.key == pygame.K_n:
                     pass
                 if event.key == K_F4:
@@ -888,19 +892,15 @@ def play():
 
                     boss_count = get_boss_count(saved)
                     if boss_count < len(BOSS_ORDER):
+                        play_sfx("Door.mp3", 1.0)
                         pygame.mixer.music.stop()
-                        current_room = make_boss_room(saved)
-                        boss_name = current_room.get("_boss_name", "the Boss")
-                        show_boss_intro_screen(screen, clock, boss_name)
-                        spawn_rect = current_room["objects"]["spawn"]
-                        player.rect.midbottom = (spawn_rect.x + spawn_rect.width // 2, spawn_rect.y + spawn_rect.height)
+                        from .TrialRoom import make_trial_room
+                        current_room = make_trial_room(boss_count, saved)
+                        sp_x, sp_y = current_room["spawn_pos"]
+                        player.rect.topleft = (sp_x, sp_y)
+                        player.vel_x = 0
                         player.vel_y = 0
                         player.grounded = True
-                        try:
-                            from .BossRoom import align_actor_to_floor
-                            align_actor_to_floor(player, x=player.rect.midbottom[0])
-                        except Exception:
-                            pass
                         cam = [0, 0]
                         map_w, map_h = current_room["map_width_px"], current_room["map_height_px"]
                         offset_x = (SCREEN_WIDTH - map_w) // 2 if map_w < SCREEN_WIDTH else 0
@@ -912,6 +912,49 @@ def play():
         # Save room update
         if current_room.get("name") == "SaveRoom":
             update_save_room(current_room, player, dt, keys, SELECTED_SAVE_SLOT, screen, clock)
+
+        # Trial room update
+        if current_room.get("name") == "TrialRoom":
+            from .TrialRoom import update_trial_room
+            trial_res = update_trial_room(current_room, dt * 1000, player, events, screen, font, clock, SELECTED_SAVE_SLOT)
+            if isinstance(trial_res, tuple):
+                action, extra = trial_res
+                if action == "return_to_save":
+                    current_room = room
+                    spawn_rect = current_room["objects"]["spawn"]
+                    player.rect.midbottom = (spawn_rect.x + spawn_rect.width // 2, spawn_rect.y + spawn_rect.height)
+                    player.rect.y -= 8
+                    player.vel_y = 0
+                    player.grounded = True
+                    cam = [0, 0]
+                    map_w, map_h = current_room["map_width_px"], current_room["map_height_px"]
+                    offset_x = (SCREEN_WIDTH - map_w) // 2 if map_w < SCREEN_WIDTH else 0
+                    offset_y = (SCREEN_HEIGHT - map_h) if map_h < SCREEN_HEIGHT else 0
+                    # Restart save room music
+                    pygame.mixer.music.stop()
+                    save_music_path = os.path.join(ASSETS_PATH, "Music", "Resonance (Save Room).mp3")
+                    if os.path.exists(save_music_path):
+                        pygame.mixer.music.load(save_music_path)
+                        pygame.mixer.music.play(loops=-1)
+                elif action == "enter_boss":
+                    play_sfx("Door.mp3", 1.0)
+                    pygame.mixer.music.stop()
+                    current_room = make_boss_room(saved)
+                    boss_name = current_room.get("_boss_name", "the Boss")
+                    show_boss_intro_screen(screen, clock, boss_name)
+                    spawn_rect = current_room["objects"]["spawn"]
+                    player.rect.midbottom = (spawn_rect.x + spawn_rect.width // 2, spawn_rect.y + spawn_rect.height)
+                    player.vel_y = 0
+                    player.grounded = True
+                    try:
+                        from .BossRoom import align_actor_to_floor
+                        align_actor_to_floor(player, x=player.rect.midbottom[0])
+                    except Exception:
+                        pass
+                    cam = [0, 0]
+                    map_w, map_h = current_room["map_width_px"], current_room["map_height_px"]
+                    offset_x = (SCREEN_WIDTH - map_w) // 2 if map_w < SCREEN_WIDTH else 0
+                    offset_y = (SCREEN_HEIGHT - map_h) if map_h < SCREEN_HEIGHT else 0
 
         # Boss room update
         if current_room.get("name") == "BossRoom":
@@ -990,90 +1033,97 @@ def play():
         offset_x = (SCREEN_WIDTH - map_w) // 2 if map_w < SCREEN_WIDTH else 0
         offset_y = (SCREEN_HEIGHT - map_h) if map_h < SCREEN_HEIGHT else 0
 
-        draw_map(screen, current_room, cam, offset_x, offset_y)
-
-
-        try:
-            from .BossRoom import draw_full_ground
-        except Exception:
-            draw_full_ground = None
-        if draw_full_ground and current_room.get("name") == "SaveRoom":
-            draw_full_ground(screen)
-
-        # Draw room-specific elements 
-        if current_room.get("name") == "SaveRoom":
-            _draw_boss_door_placeholder_outlined(screen)
-            from .SaveRoom import draw_save_message
-            draw_save_message(screen, font)
-            _draw_npc_rune_menu(screen, current_room, cam_offset=(cam[0]-offset_x, cam[1]-offset_y), save_slot=SELECTED_SAVE_SLOT)
-        elif current_room.get("name") == "BossRoom":
+        if current_room.get("name") == "TrialRoom":
+            from .TrialRoom import draw_trial_room
+            draw_trial_room(screen, current_room, player, font, cam=cam, offset=(offset_x, offset_y))
             try:
-                from .BossRoom import draw_full_ground, draw_boss_room_entities
+                player.draw(screen, offset=(cam[0] - offset_x, cam[1] - offset_y))
+            except Exception:
+                px = int(player.rect.x - cam[0] + offset_x)
+                py = int(player.rect.y - cam[1] + offset_y)
+                screen.blit(player.image, (px, py))
+        else:
+            draw_map(screen, current_room, cam, offset_x, offset_y)
+
+            try:
+                from .BossRoom import draw_full_ground
             except Exception:
                 draw_full_ground = None
-                draw_boss_room_entities = None
-            if draw_full_ground:
+            if draw_full_ground and current_room.get("name") == "SaveRoom":
                 draw_full_ground(screen)
-            if draw_boss_room_entities:
-                draw_boss_room_entities(current_room, screen, font, cam=(cam[0], cam[1]), offset=(offset_x, offset_y))
 
-        # Draw walls 
-        for c in current_room.get("walls", []):
-            sx = int(c.x - cam[0] + offset_x)
-            sy = int(c.y - cam[1] + offset_y)
+            # Draw room-specific elements 
+            if current_room.get("name") == "SaveRoom":
+                _draw_boss_door_placeholder_outlined(screen)
+                from .SaveRoom import draw_save_message
+                draw_save_message(screen, font)
+            elif current_room.get("name") == "BossRoom":
+                try:
+                    from .BossRoom import draw_full_ground, draw_boss_room_entities
+                except Exception:
+                    draw_full_ground = None
+                    draw_boss_room_entities = None
+                if draw_full_ground:
+                    draw_full_ground(screen)
+                if draw_boss_room_entities:
+                    draw_boss_room_entities(current_room, screen, font, cam=(cam[0], cam[1]), offset=(offset_x, offset_y))
 
-            # Detect main floor
-            is_floor = (c.height >= globals().get("FLOOR_H", 64) and (c.y >= screen.get_height() - globals().get("FLOOR_H", 64) - 8))
+            # Draw walls 
+            for c in current_room.get("walls", []):
+                sx = int(c.x - cam[0] + offset_x)
+                sy = int(c.y - cam[1] + offset_y)
 
-            # Detect side barrier
-            is_side_barrier = (c.width <= 80 and c.height >= screen.get_height() * 0.7)
+                # Detect main floor
+                is_floor = (c.height >= globals().get("FLOOR_H", 64) and (c.y >= screen.get_height() - globals().get("FLOOR_H", 64) - 8))
 
-            if current_room.get("name") == "BossRoom" and c.y >= screen.get_height() - 100 and c.height <= 64:
-                is_floor = True
+                # Detect side barrier
+                is_side_barrier = (c.width <= 80 and c.height >= screen.get_height() * 0.7)
 
-            if is_floor or is_side_barrier:
-                continue
+                if current_room.get("name") == "BossRoom" and c.y >= screen.get_height() - 100 and c.height <= 64:
+                    is_floor = True
 
-            try:
-                pygame.draw.rect(screen, (120, 60, 60), (sx, sy, c.width, c.height))
-            except Exception:
-                pass
+                if is_floor or is_side_barrier:
+                    continue
 
-        for name, rect in current_room.get("objects", {}).items():
-            if name in ("spawn", "npc", "statue"):
-                continue
-            sx = int(rect.x - cam[0] + offset_x)
-            sy = int(rect.y - cam[1] + offset_y)
-            try:
-                # pygame.draw.rect(screen, (100,100,220), (sx, sy, rect.width, rect.height), 1)
-                pass
-            except Exception:
-                pass
+                try:
+                    pygame.draw.rect(screen, (120, 60, 60), (sx, sy, c.width, c.height))
+                except Exception:
+                    pass
 
+            for name, rect in current_room.get("objects", {}).items():
+                if name in ("spawn", "npc", "statue"):
+                    continue
+                sx = int(rect.x - cam[0] + offset_x)
+                sy = int(rect.y - cam[1] + offset_y)
+                try:
+                    pass
+                except Exception:
+                    pass
 
-        # NPC draw (uses room["npc"] instance if present)
-        npc = current_room.get('npc')
-        if npc:
-            try:
-                # pass camera offset in map coordinates
-                npc.draw(screen, cam_offset=(cam[0] - offset_x, cam[1] - offset_y))
-            except Exception:
-                pass
+            # NPC draw (suppressed if shrine modal is active)
+            npc = current_room.get('npc')
+            if npc and not current_room.get("_npc_menu_active"):
+                try:
+                    npc.draw(screen, cam_offset=(cam[0] - offset_x, cam[1] - offset_y))
+                except Exception:
+                    pass
 
-        # player draw
-        try:
-            player.draw(screen, offset=(cam[0] - offset_x, cam[1] - offset_y))
-        except Exception:
-            px = int(player.rect.x - cam[0] + offset_x)
-            py = int(player.rect.y - cam[1] + offset_y)
-            screen.blit(player.image, (px, py))
+            # player draw (suppressed if shrine modal is active)
+            if not current_room.get("_npc_menu_active"):
+                try:
+                    player.draw(screen, offset=(cam[0] - offset_x, cam[1] - offset_y))
+                except Exception:
+                    px = int(player.rect.x - cam[0] + offset_x)
+                    py = int(player.rect.y - cam[1] + offset_y)
+                    screen.blit(player.image, (px, py))
 
         # -------------------- Statue Interaction (render + input debounced) --------------------
         statue_rect = None
-        if "save_point" in current_room and current_room["save_point"]:
-            statue_rect = current_room["save_point"]
-        elif "statue" in current_room.get("objects", {}):
-            statue_rect = current_room["objects"]["statue"]
+        if not current_room.get("_npc_menu_active"):
+            if "save_point" in current_room and current_room["save_point"]:
+                statue_rect = current_room["save_point"]
+            elif "statue" in current_room.get("objects", {}):
+                statue_rect = current_room["objects"]["statue"]
 
         if statue_rect:
             current_room.setdefault("_statue_stage", 0)     
@@ -1101,22 +1151,7 @@ def play():
                 keys = pygame.key.get_pressed()
                 if keys[pygame.K_e]:
                     if not current_room["_statue_e_down"]:
-                        try:
-                            if not pygame.mixer.get_init():
-                                pygame.mixer.init()
-                            sound_path = os.path.join(ASSETS_PATH, "Music", "E_click.mp3")
-                            if os.path.exists(sound_path):
-                                s = pygame.mixer.Sound(sound_path)
-                                try:
-                                    from .SaveRoom import load_options
-                                    opts = load_options()
-                                    vol = float(opts.get("sfx_volume", 0.6))
-                                except Exception:
-                                    vol = 0.6
-                                s.set_volume(max(0.0, min(1.0, vol)))
-                                s.play()
-                        except Exception:
-                            pass
+                        play_sfx("E_Click.mp3", 0.7)
                         if current_room["_statue_stage"] == 0:
                             current_room["_statue_stage"] = 1
                         elif current_room["_statue_stage"] == 1:
@@ -1189,6 +1224,10 @@ def play():
             screen.blit(msg_surf, box)
 
 
+
+        # Sanctuary Shrine Modal (rendered as topmost overlay over ALL entities)
+        if current_room.get("name") == "SaveRoom" and current_room.get("_npc_menu_active"):
+            _draw_npc_rune_menu(screen, current_room, cam_offset=(cam[0]-offset_x, cam[1]-offset_y), save_slot=SELECTED_SAVE_SLOT)
 
         pygame.display.flip()
     pygame.quit()

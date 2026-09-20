@@ -216,6 +216,16 @@ def show_options(screen):
 
             if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
                 running = False
+                try:
+                    from .SaveRoom import save_options
+                    save_options({
+                        "music_volume": settings.MUSIC_VOLUME,
+                        "sfx_volume": settings.SFX_VOLUME,
+                        "brightness": settings.BRIGHTNESS,
+                        "music_muted": settings.MUSIC_MUTED
+                    })
+                except Exception:
+                    pass
 
             if music_slider.handle_event(event):
                 settings.MUSIC_VOLUME = music_slider.value
@@ -250,6 +260,16 @@ def show_options(screen):
 
                 if back_rect.collidepoint((mx, my)):
                     running = False
+                    try:
+                        from .SaveRoom import save_options
+                        save_options({
+                            "music_volume": settings.MUSIC_VOLUME,
+                            "sfx_volume": settings.SFX_VOLUME,
+                            "brightness": settings.BRIGHTNESS,
+                            "music_muted": settings.MUSIC_MUTED
+                        })
+                    except Exception:
+                        pass
                 elif reset_rect.collidepoint((mx, my)):
                     # reset to defaults
                     settings.MUSIC_VOLUME = 0.8
@@ -264,6 +284,16 @@ def show_options(screen):
                     # apply music volume
                     try:
                         pygame.mixer.music.set_volume(settings.MUSIC_VOLUME)
+                    except Exception:
+                        pass
+                    try:
+                        from .SaveRoom import save_options
+                        save_options({
+                            "music_volume": settings.MUSIC_VOLUME,
+                            "sfx_volume": settings.SFX_VOLUME,
+                            "brightness": settings.BRIGHTNESS,
+                            "music_muted": settings.MUSIC_MUTED
+                        })
                     except Exception:
                         pass
 
@@ -481,7 +511,7 @@ def main_menu(screen):
     while running:
         if not pygame.mixer.music.get_busy():
             try:
-                pygame.mixer.music.load(MENU_MUSIC)
+                pygame.mixer.music.load(resource_path(MENU_MUSIC))
                 pygame.mixer.music.play(-1)
             except Exception:
                 pass

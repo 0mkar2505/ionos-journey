@@ -1,60 +1,21 @@
 {
-  "pos_x": 634,
-  "pos_y": 560,
+  "bosses_defeated": [
+    "Sloth",
+    "Greed"
+  ],
   "runes": [
     {
       "id": "rune_sloth",
       "name": "Sloth Rune",
       "desc": "A sluggish rune that saps haste.",
-      "image": "Runes/rune_sloth.png",
-      "equipped": false
+      "image": "Runes/rune_sloth.png"
     },
     {
       "id": "rune_greed",
       "name": "Greed Rune",
       "desc": "A golden rune that lures fortune and folly.",
-      "image": "Runes/rune_greed.png",
-      "equipped": false
-    },
-    {
-      "id": "rune_gluttony",
-      "name": "Gluttony Rune",
-      "desc": "A heavy rune that hungers for more.",
-      "image": "Runes/rune_gluttony.png",
-      "equipped": false
-    },
-    {
-      "id": "rune_lust",
-      "name": "Lust Rune",
-      "desc": "A beguiling rune that enthralls opponents.",
-      "image": "Runes/rune_lust.png",
-      "equipped": false
-    },
-    {
-      "id": "rune_wrath",
-      "name": "Wrath Rune",
-      "desc": "A burning rune of fury and force.",
-      "image": "Runes/rune_wrath.png",
-      "equipped": true
-    },
-    {
-      "id": "rune_pride",
-      "name": "Pride Rune",
-      "desc": "A haughty rune that bolsters vanity.",
-      "image": "Runes/rune_pride.png"
+      "image": "Runes/rune_greed.png"
     }
   ],
-  "bosses_defeated": [
-    0,
-    1,
-    2,
-    3,
-    4,
-    5,
-    6
-  ],
-  "hp": 50,
-  "max_hp": 80,
-  "timestamp": "2025-10-12T12:44:35.710240",
-  "has_seen_rune_dialog": true
+  "last_saved": "2026-09-20T15:48:42.750840"
 }
